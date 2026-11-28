@@ -9,7 +9,6 @@ import numpy as np
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from opendbc.car.structs import car
-from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process, DT_MDL
 from openpilot.common.swaglog import cloudlog
@@ -23,7 +22,7 @@ MAX_YAW_RATE_STD = 1.0
 MIN_ENGAGE_BUFFER = 2.0
 ALLOWED_CARS = ['volkswagen']
 STATUS_LOG_INTERVAL = 10.0
-MAX_LEARN_ROLL_LATERAL_ACCEL = 0.10
+MAX_LEARN_ROLL_RAD = math.radians(2.0)
 FIT_REFRESH_EVERY_N_UPDATES = 4
 PREVIEW_REFRESH_EVERY_N_UPDATES = 20
 MAX_SAMPLE_AGE = 2 * DT_MDL
@@ -752,7 +751,7 @@ class CurvatureEstimator(CurvatureDLookup):
 
   @staticmethod
   def roll_learning_allowed(roll: float) -> bool:
-    return abs(np.sin(float(roll)) * ACCELERATION_DUE_TO_GRAVITY) <= MAX_LEARN_ROLL_LATERAL_ACCEL
+    return abs(roll) <= MAX_LEARN_ROLL_RAD
 
   def maybe_log_status(self, t: float, sm, services: list[str] | None = None, valid: bool | None = None) -> None:
     if t < self.last_status_log_t + STATUS_LOG_INTERVAL:

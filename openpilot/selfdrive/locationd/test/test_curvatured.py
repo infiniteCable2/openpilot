@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 
 from openpilot.cereal import custom, log
@@ -5,8 +7,7 @@ from openpilot.common.test import OpenpilotTestCase
 from opendbc.car.structs import car
 
 from opendbc.car.volkswagen.values import CAR
-from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
-from openpilot.selfdrive.locationd.curvatured import CurvatureEstimator, CurvatureDLookup, MAX_LEARN_ROLL_LATERAL_ACCEL
+from openpilot.selfdrive.locationd.curvatured import CurvatureEstimator, CurvatureDLookup
 
 
 def get_estimator():
@@ -340,14 +341,13 @@ class TestCurvatureEstimator(OpenpilotTestCase):
     assert np.isclose(preview_corrections[speed_idx, left_idx], bias[speed_idx, left_idx])
     assert np.isclose(preview_corrections[speed_idx, right_idx], bias[speed_idx, right_idx])
 
-  def test_learning_is_blocked_for_larger_roll(self):
+  def test_learning_allows_roll_up_to_two_degrees_in_both_directions(self):
     estimator = get_estimator()
 
-    small_roll = np.arcsin(0.5 * MAX_LEARN_ROLL_LATERAL_ACCEL / ACCELERATION_DUE_TO_GRAVITY)
-    large_roll = np.arcsin(1.5 * MAX_LEARN_ROLL_LATERAL_ACCEL / ACCELERATION_DUE_TO_GRAVITY)
-
-    assert estimator.roll_learning_allowed(float(small_roll))
-    assert not estimator.roll_learning_allowed(float(large_roll))
+    for sign in (-1, 1):
+      assert estimator.roll_learning_allowed(math.radians(sign * 1.9))
+      assert estimator.roll_learning_allowed(math.radians(sign * 2.0))
+      assert not estimator.roll_learning_allowed(math.radians(sign * 2.1))
 
   def test_actual_curvature_is_measured_in_path_coordinates(self):
     yaw_rate = 0.03
