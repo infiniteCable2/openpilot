@@ -22,11 +22,11 @@ class CarEvents:
     self.no_steer_warning = False
     self.silent_steer_warning = True
 
-  def update(self, CS: car.CarState, CS_prev: car.CarState, CC: car.CarControl, CS_IC: structs.CarStateIC):
+  def update(self, CS: car.CarState, CS_prev: car.CarState, CC: car.CarControl):
     if self.CP.brand in ('body', 'mock'):
       return Events()
 
-    events = self.create_common_events(CS, CS_prev, CS_IC)
+    events = self.create_common_events(CS, CS_prev)
 
     if self.CP.brand == 'chrysler':
       # Low speed steer alert hysteresis logic
@@ -96,7 +96,7 @@ class CarEvents:
 
     return events
 
-  def create_common_events(self, CS: structs.CarState, CS_prev: car.CarState, CS_IC: structs.CarStateIC):
+  def create_common_events(self, CS: structs.CarState, CS_prev: car.CarState):
     events = Events()
 
     CI = interfaces[self.CP.carFingerprint]
@@ -179,8 +179,6 @@ class CarEvents:
     else:
       self.no_steer_warning = False
       self.silent_steer_warning = False
-    if CS_IC.steerFaultWarning:
-      events.add(EventName.steerFaultWarning)
     if CS.steerFaultPermanent:
       events.add(EventName.steerUnavailable)
 

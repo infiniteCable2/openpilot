@@ -1,7 +1,7 @@
 import time
 from dataclasses import dataclass
 
-import pyray as rl
+import raylib_nb as rl
 
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.ui_state import ui_state

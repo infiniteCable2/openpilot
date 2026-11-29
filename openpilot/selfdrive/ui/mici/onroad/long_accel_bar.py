@@ -2,7 +2,7 @@ from functools import wraps
 from collections import OrderedDict
 
 import numpy as np
-import pyray as rl
+import raylib_nb as rl
 from opendbc.car.structs import car
 
 from openpilot.selfdrive.ui.mici.onroad import blend_colors

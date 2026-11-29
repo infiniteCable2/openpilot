@@ -19,6 +19,7 @@ from openpilot.common.gps import get_gps_location_service
 from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 from openpilot.selfdrive.selfdrived.events import Events, ET
+from openpilot.selfdrive.selfdrived.events_ic import EventNameIC, EventsIC
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
@@ -95,7 +96,7 @@ class SelfdriveD:
     self.big_model_ready_t = 0.
 
     # Setup sockets
-    self.pm = messaging.PubMaster(['selfdriveState', 'onroadEvents'] + ['selfdriveStateSP', 'onroadEventsSP'])
+    self.pm = messaging.PubMaster(['selfdriveState', 'onroadEvents', 'selfdriveStateSP', 'onroadEventsSP', 'onroadEventsIC'])
 
     self.gps_location_service = get_gps_location_service(self.params)
     self.gps_packets = [self.gps_location_service]
@@ -126,6 +127,7 @@ class SelfdriveD:
     self.is_metric = self.params.get_bool("IsMetric")
     self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
     self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
+    openpilot_enabled = self.params.get_bool("OpenpilotEnabledToggle")
 
     car_recognized = self.CP.brand != 'mock'
 
@@ -135,7 +137,9 @@ class SelfdriveD:
 
     self.CS_prev = car.CarState.new_message()
     self.AM = AlertManager()
-    self.events = Events()
+    self.events_ic = EventsIC()
+    self.events_ic_prev = []
+    self.events = Events(self.events_ic)
 
     self.initialized = False
     self.enabled = False
@@ -161,6 +165,7 @@ class SelfdriveD:
     self.distance_button_pressed_frame: int | None = None
     self.distance_button_long_press = False
     self.recalibrating_seen = False
+    self.startup_cruise_checked = False
     self.dm_lockout_set = False
     self.dm_uncertain_alerted = False
     self.state_machine = StateMachine()
@@ -180,13 +185,13 @@ class SelfdriveD:
     elif self.CP.secOcRequired and not self.CP.secOcKeyAvailable:
       self.startup_event = EventName.startupNoSecOcKey
 
-    if not car_recognized:
+    set_offroad_alert("Offroad_CarUnrecognized", not car_recognized)
+    if not car_recognized and openpilot_enabled:
       self.events.add(EventName.carUnrecognized, static=True)
-      set_offroad_alert("Offroad_CarUnrecognized", True)
     elif self.CP.passive:
       dashcam_reason = self.CP_IC.dashcamOnlyReason
       if dashcam_reason == custom.CarParamsIC.DashcamOnlyReason.radarDisableEngineOn:
-        self.events.add(EventName.dashcamModeRadDisEngOn, static=True)
+        self.events_ic.add(EventNameIC.dashcamModeRadDisEngOn, static=True)
       else:
         self.events.add(EventName.dashcamMode, static=True)
 
@@ -205,6 +210,7 @@ class SelfdriveD:
 
     self.events.clear()
     self.events_sp.clear()
+    self.events_ic.clear()
 
     if self.sm['controlsState'].lateralControlState.which() == 'debugState':
       self.events.add(EventName.joystickDebug)
@@ -294,7 +300,7 @@ class SelfdriveD:
 
     # Add car events, ignore if CAN isn't valid
     if CS.canValid:
-      car_events = self.car_events.update(CS, self.CS_prev, self.sm['carControl'], self.sm['carStateIC']).to_msg()
+      car_events = self.car_events.update(CS, self.CS_prev, self.sm['carControl']).to_msg()
       self.events.add_from_msg(car_events)
 
       car_events_sp = self.car_events_sp.update(CS, self.events).to_msg()
@@ -313,8 +319,16 @@ class SelfdriveD:
         self.events.add(EventName.pedalPressed)
 
       cs_ic = self.sm['carStateIC']
+      if self.CP.brand not in ('body', 'mock') and cs_ic.steerFaultWarning:
+        self.events_ic.add(EventNameIC.steerFaultWarning)
       if cs_ic.radarDisableFailed:
-        self.events.add(EventName.radarDisableFailed)
+        self.events_ic.add(EventNameIC.radarDisableFailed)
+
+      # Audible alert when stock cruise was already on at startup, since openpilot will cancel it
+      if not self.startup_cruise_checked:
+        self.startup_cruise_checked = True
+        if CS.cruiseState.enabled and not self.events.contains(ET.ENABLE) and not REPLAY:
+          self.events.add(EventName.startupCruiseCanceled)
 
     # Create events for temperature, disk space, and memory
     if self.sm['deviceState'].thermalStatus >= ThermalStatus.overheated:
@@ -599,9 +613,10 @@ class SelfdriveD:
                      self.state_machine.soft_disable_timer, pers]
 
     alerts = self.events.create_alerts(self.state_machine.current_alert_types, callback_args)
+    alerts_ic = self.events_ic.create_alerts(self.state_machine.current_alert_types, callback_args)
     alerts_sp = self.events_sp.create_alerts(self.state_machine.current_alert_types, callback_args)
 
-    self.AM.add_many(self.sm.frame, alerts + alerts_sp)
+    self.AM.add_many(self.sm.frame, alerts + alerts_ic + alerts_sp)
     self.AM.process_alerts(self.sm.frame, clear_event_types)
 
   def publish_selfdriveState(self, CS):
@@ -659,6 +674,14 @@ class SelfdriveD:
       ce_send_sp.onroadEventsSP.events = self.events_sp.to_msg()
       self.pm.send('onroadEventsSP', ce_send_sp)
     self.events_sp_prev = self.events_sp.names.copy()
+
+    # IC event IDs are logged separately; state machines already processed them in this cycle.
+    if (self.sm.frame % int(1. / DT_CTRL) == 0) or (self.events_ic.names != self.events_ic_prev):
+      ce_send_ic = messaging.new_message('onroadEventsIC')
+      ce_send_ic.valid = True
+      ce_send_ic.onroadEventsIC.events = self.events_ic.to_msg()
+      self.pm.send('onroadEventsIC', ce_send_ic)
+    self.events_ic_prev = self.events_ic.names.copy()
 
   def step(self):
     CS = self.data_sample()

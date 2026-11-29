@@ -98,6 +98,7 @@ _services: dict[str, tuple] = {
   "gpsLocationSP": (True, 20., 20),
 
   # infiniteCable
+  "onroadEventsIC": (True, 1., 1),
   "lateralCurvatureParameters": (True, 4., 1),
   "carStateIC": (True, 100., 10),
   "carControlIC": (True, 100., 10),

@@ -2,7 +2,7 @@ import time
 from dataclasses import dataclass
 
 import numpy as np
-import pyray as rl
+import raylib_nb as rl
 
 from openpilot.common.params import Params
 from openpilot.selfdrive.locationd.curvatured import CurvatureDLookup

@@ -129,9 +129,6 @@ def set_pcie_power(enabled: bool) -> bool:
     os.close(fd)
 
 
-def link_up() -> bool:
-  return set_pcie_power(True)
-
 
 def claim_interface(path, setup=False):
   # unbind usb-storage, which binds to the ROM bootloader

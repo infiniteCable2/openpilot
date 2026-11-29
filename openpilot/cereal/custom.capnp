@@ -503,7 +503,29 @@ struct CustomReserved11 @0xc2243c65e0340384 {
 struct CustomReserved12 @0x9ccdc8676701b412 {
 }
 
-struct CustomReserved13 @0xcd96dafb67a082d0 {
+# infiniteCable claims reserved custom slots from the high end.
+struct OnroadEventIC @0xcd96dafb67a082d0 {
+  events @0 :List(Event);
+
+  struct Event {
+    name @0 :EventName;
+    enable @1 :Bool;
+    noEntry @2 :Bool;
+    warning @3 :Bool;
+    userDisable @4 :Bool;
+    softDisable @5 :Bool;
+    immediateDisable @6 :Bool;
+    preEnable @7 :Bool;
+    permanent @8 :Bool;
+    overrideLongitudinal @9 :Bool;
+    overrideLateral @10 :Bool;
+  }
+
+  enum EventName {
+    steerFaultWarning @0;
+    dashcamModeRadDisEngOn @1;
+    radarDisableFailed @2;
+  }
 }
 
 struct ControlsStateIC @0xb057204d7deadf3f {
