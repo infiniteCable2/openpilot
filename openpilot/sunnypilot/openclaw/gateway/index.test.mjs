@@ -82,3 +82,27 @@ test("rejects raw camera invocation, stale custody, unexpected device and in-fli
   assert.equal(result.content[0].type,"text");
   assert.equal(f.factories.onboard_snapshot(context),null);
 });
+
+test("distinguishes an offline computer from local sensor failures and suppresses raw errors", async () => {
+  const f = fixture();
+  const context = f.context("matrix");
+  const read = f.factories.onboard_status(context);
+  const photo = f.factories.onboard_snapshot(context);
+  for (const [action, details, expected] of [
+    ["location", { nodeCommandDispatched: false, code: "NOT_CONNECTED" }, "DEVICE_OFFLINE"],
+    ["location", { nodeCommandDispatched: true, nodeError: { code: "LOCATION_UNAVAILABLE" } }, "LOCATION_UNAVAILABLE"],
+    ["snapshot", { nodeCommandDispatched: true, nodeError: { code: "CAMERA_UNAVAILABLE" } }, "CAMERA_UNAVAILABLE"],
+    ["snapshot", { nodeCommandDispatched: true, nodeError: { code: "NOT_ENABLED" } }, "NOT_ENABLED"],
+    ["location", { nodeCommandDispatched: true, nodeError: { code: "CAMERA_UNAVAILABLE" } }, "READ_UNAVAILABLE"],
+    ["location", { nodeError: { code: "LOCATION_UNAVAILABLE" } }, "READ_UNAVAILABLE"],
+  ]) {
+    f.onResult(() => {
+      throw Object.assign(new Error("synthetic private detail"), { gatewayCode: "UNAVAILABLE", details });
+    });
+    const result = action === "snapshot"
+      ? await photo.execute("sensor-case", { device: "onboard", camera: "road" })
+      : await read.execute("sensor-case", { device: "onboard", action });
+    assert.equal(result.details.code, expected);
+    assert.doesNotMatch(JSON.stringify(result), /synthetic private detail/);
+  }
+});

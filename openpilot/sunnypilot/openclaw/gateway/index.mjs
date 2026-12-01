@@ -18,6 +18,26 @@ function failure(code, message) {
   return json({ ok: false, code, message });
 }
 
+function unavailableReading(error, action) {
+  const details = error?.gatewayCode === "UNAVAILABLE" ? error.details : undefined;
+  if (details?.nodeCommandDispatched === false && details.code === "NOT_CONNECTED") {
+    return failure("DEVICE_OFFLINE", "The onboard computer is disconnected from the gateway.");
+  }
+  if (details?.nodeCommandDispatched === true) {
+    const code = details.nodeError?.code;
+    if (code === "NOT_ENABLED") {
+      return failure("NOT_ENABLED", "The requested sensor is disabled on the onboard computer.");
+    }
+    if (action === "location" && code === "LOCATION_UNAVAILABLE") {
+      return failure(code, "The onboard computer has no fresh GNSS fix.");
+    }
+    if (action === "snapshot" && code === "CAMERA_UNAVAILABLE") {
+      return failure(code, "The requested camera has no current image available.");
+    }
+  }
+  return failure("READ_UNAVAILABLE", "The device did not return a usable reading.");
+}
+
 function grants(api, context, permission) {
   const config = api.runtime.config.current();
   const registry = registryFromOpenClawConfig(config);
@@ -144,7 +164,7 @@ export default {
               } catch (error) {
                 if (signal?.aborted) throw error;
                 if (!isCurrent()) return failure("NOT_AUTHORIZED", "Device permission changed during the read.");
-                return failure("READ_UNAVAILABLE", "The device did not return a usable reading.");
+                return unavailableReading(error, action);
               }
             },
           };
