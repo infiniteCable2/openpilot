@@ -1,0 +1,21 @@
+{
+  "name": "@infinitecable2/openclaw-comma-sensors",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "openclaw.plugin.json",
+    "device-provider.json"
+  ],
+  "peerDependencies": {
+    "@infinitecable2/openclaw-device-management": ">=0.1.2 <0.2.0",
+    "openclaw": ">=2026.11.1"
+  },
+  "openclaw": {
+    "extensions": [
+      "./index.mjs"
+    ]
+  }
+}

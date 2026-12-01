@@ -11,6 +11,7 @@ from openpilot.sunnypilot.openclaw.pairing import connect_params, identity, priv
 from openpilot.sunnypilot.openclaw.sensors import ReadingError, handle
 
 CAMERA_ENCODER_AVAILABLE = importlib.util.find_spec("PIL") is not None
+MANAGED_SNAPSHOT = "comma.camera.snapshot.v1"
 
 
 def commands(params):
@@ -18,7 +19,7 @@ def commands(params):
     return []
   result = ["location.get"] if params.get_bool("ICOpenClawLocation") else []
   if params.get_bool("ICOpenClawCamera") and CAMERA_ENCODER_AVAILABLE:
-    result.extend(("camera.list", "camera.snap"))
+    result.extend(("camera.list", "camera.snap", MANAGED_SNAPSHOT))
   return result
 
 
@@ -50,11 +51,15 @@ def invoke(payload, node_id, advertised, params):
     args = {} if raw is None else json.loads(raw)
     if not isinstance(args, dict):
       raise ValueError("Expected parameters")
-    value = handle(command, args, params)
-    if command not in commands(params) or (command.startswith("camera.") and
-       (args.get("deviceId") == "cabin" or args.get("facing") == "front") and
-       not (params.get_bool("ICOpenClawCabin") and params.get_bool("RecordFront"))):
-      raise ReadingError("NOT_ENABLED", "Permission changed during capture")
+    local_command = "camera.snap" if command == MANAGED_SNAPSHOT else command
+    value = handle(local_command, args, params)
+    if command not in commands(params):
+      raise ReadingError("NOT_ENABLED", "Permission changed during read")
+    if local_command.startswith("camera.") and not (params.get_bool("ICOpenClawCabin") and params.get_bool("RecordFront")):
+      if local_command == "camera.list":
+        value["devices"] = [camera for camera in value["devices"] if camera["id"] != "cabin"]
+      elif args.get("deviceId", "cabin" if args.get("facing") == "front" else "road") == "cabin":
+        raise ReadingError("NOT_ENABLED", "Cabin camera permission changed during capture")
     return {**result, "ok": True, "payloadJSON": json.dumps(value, allow_nan=False)}
   except ReadingError as error:
     return {**result, "ok": False, "error": {"code": error.code, "message": str(error)}}

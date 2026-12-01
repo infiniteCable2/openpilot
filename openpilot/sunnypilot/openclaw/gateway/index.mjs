@@ -1,0 +1,155 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
+import { assertDeviceGrant, matchesDeviceBinding, registryFromOpenClawConfig } from "@infinitecable2/openclaw-device-management/policy";
+
+const provider = "comma-sensors";
+const snapshot = "comma.camera.snapshot.v1";
+const cameras = ["road", "wide", "cabin"];
+const operations = {
+  location: { command: "location.get", permission: "read" },
+  cameras: { command: "camera.list", permission: "read" },
+  snapshot: { command: snapshot, permission: "observe" },
+};
+
+function json(value) {
+  return { content: [{ type: "text", text: JSON.stringify(value) }], details: value };
+}
+function failure(code, message) {
+  return json({ ok: false, code, message });
+}
+
+function grants(api, context, permission) {
+  const config = api.runtime.config.current();
+  const registry = registryFromOpenClawConfig(config);
+  const entry = config.plugins.entries[provider];
+  if (!entry || entry.enabled === false || !Array.isArray(entry.config?.devices)) return [];
+  const devices = entry.config.devices;
+  if (new Set(devices.map(x => x.id)).size !== devices.length ||
+      new Set(devices.map(x => x.nodeId)).size !== devices.length) {
+    throw new Error("Ambiguous onboard device configuration");
+  }
+  return devices.filter(binding => {
+    const device = registry.get(binding.id);
+    if (!device?.grants.get(context.agentId)?.has(permission) ||
+        !matchesDeviceBinding(context, binding)) return false;
+    assertDeviceGrant(registry, context.agentId, binding.id, provider, permission);
+    return true;
+  });
+}
+
+async function readResult(action, value, media) {
+  if (action === "location") {
+    const { lat, lon, timestamp, accuracyMeters, source } = value ?? {};
+    if (source !== "gnss" || !Number.isFinite(lat) || Math.abs(lat) > 90 ||
+        !Number.isFinite(lon) || Math.abs(lon) > 180 || !Number.isFinite(accuracyMeters) ||
+        accuracyMeters <= 0 || typeof timestamp !== "string" || !Number.isFinite(Date.parse(timestamp))) {
+      throw new Error("Invalid GNSS result");
+    }
+    return json({ ok: true, source, lat, lon, accuracyMeters, timestamp });
+  }
+  if (action === "cameras") {
+    if (!Array.isArray(value?.devices) || value.devices.length > cameras.length ||
+        !value.devices.every(item => cameras.includes(item?.id)) ||
+        new Set(value.devices.map(item => item.id)).size !== value.devices.length) {
+      throw new Error("Invalid camera list");
+    }
+    return json({ ok: true, cameras: value.devices.map(item => item.id) });
+  }
+  const { base64, width, height, format } = value ?? {};
+  if (format !== "jpg" || typeof base64 !== "string" || base64.length > 466668 ||
+      !Number.isInteger(width) || width < 1 || width > 640 ||
+      !Number.isInteger(height) || height < 1 || height > 2048) throw new Error("Invalid snapshot");
+  const bytes = Buffer.from(base64, "base64");
+  if (bytes.length > 350000 || bytes.length < 5 || bytes.toString("base64") !== base64 ||
+      bytes[0] !== 255 || bytes[1] !== 216 || bytes[2] !== 255 ||
+      bytes.at(-2) !== 255 || bytes.at(-1) !== 217) throw new Error("Invalid JPEG");
+  const dimensions = await media.getImageMetadata(bytes);
+  if (dimensions?.width !== width || dimensions.height !== height) throw new Error("Invalid image dimensions");
+  return { content: [{ type: "image", mimeType: "image/jpeg", data: base64 }],
+    details: { ok: true, width, height } };
+}
+
+export default {
+  id: provider,
+  name: "Onboard computer sensors",
+  register(api) {
+    const pending = new AsyncLocalStorage();
+    api.registerNodeInvokePolicy({
+      commands: [snapshot],
+      dangerous: true,
+      async handle(ctx) {
+        const call = pending.getStore();
+        if (!call || call.used || ctx.command !== snapshot || ctx.node?.deviceFamily !== "comma-4" ||
+            ctx.nodeId !== call.nodeId || ctx.idempotencyKey !== call.key || !call.isCurrent()) {
+          return { ok: false, code: "NOT_AUTHORIZED", message: "A current private device grant is required." };
+        }
+        call.used = true;
+        return ctx.invokeNode({ params: call.params, idempotencyKey: call.key, timeoutMs: 8000 });
+      },
+    });
+    for (const [permission, name] of [["read", "onboard_status"], ["observe", "onboard_snapshot"]]) {
+      api.registerTool({
+        contextVersion: 2,
+        create(context) {
+          if (!context.agentId || !context.runId || !context.isPrivateRequesterProfile) return null;
+          let bindings;
+          try { bindings = grants(api, context, permission); } catch { return null; }
+          const actions = Object.keys(operations).filter(action =>
+            operations[action].permission === permission &&
+            bindings.some(binding => binding.commands.includes(operations[action].command)));
+          if (!actions.length) return null;
+          const capturing = permission === "observe";
+          return {
+            name,
+            label: capturing ? "Onboard camera" : "Onboard sensors",
+            description: capturing ? "Take one current image from an assigned camera on explicit request." :
+              "Read an assigned onboard computer's GNSS fix or list its available cameras.",
+            parameters: { type: "object", additionalProperties: false,
+              required: capturing ? ["device", "camera"] : ["device", "action"],
+              properties: { device: { type: "string" },
+                ...(capturing ? { camera: { type: "string", enum: cameras } } :
+                  { action: { type: "string", enum: actions } }) } },
+            async execute(toolCallId, args, signal) {
+              const action = capturing ? "snapshot" : args?.action;
+              if (!toolCallId || !args || !actions.includes(action) || typeof args.device !== "string" ||
+                  (capturing && !cameras.includes(args.camera)) ||
+                  Object.keys(args).some(key => key !== "device" && key !== (capturing ? "camera" : "action"))) {
+                return failure("INVALID_REQUEST", "Choose a device and one of its listed operations.");
+              }
+              const { command } = operations[action];
+              const allowed = () => {
+                context.assertInvocationCurrent();
+                return grants(api, context, permission)
+                  .find(binding => binding.id === args.device && binding.commands.includes(command));
+              };
+              let initial;
+              try { initial = allowed(); } catch { /* closed or revoked */ }
+              if (!initial) return failure("NOT_AUTHORIZED", "Device permission is unavailable.");
+              const isCurrent = () => {
+                if (signal?.aborted) return false;
+                try { return allowed()?.nodeId === initial.nodeId; } catch { return false; }
+              };
+              const params = capturing ? { deviceId: args.camera } : {};
+              const key = createHash("sha256").update(JSON.stringify([context.runId, toolCallId, initial.nodeId, command, params])).digest("hex");
+              try {
+                if (!isCurrent()) return failure("NOT_AUTHORIZED", "Device permission is unavailable.");
+                const call = { nodeId: initial.nodeId, command, params, key, isCurrent, used: false };
+                const result = await pending.run(call, () => api.runtime.nodes.invoke({
+                  nodeId: initial.nodeId, command, params, idempotencyKey: key,
+                  sessionKey: context.sessionKey, timeoutMs: 8000, signal,
+                }));
+                if (!isCurrent()) return failure("NOT_AUTHORIZED", "Device permission changed during the read.");
+                const reading = await readResult(action, result?.payload, api.runtime.media);
+                return isCurrent() ? reading : failure("NOT_AUTHORIZED", "Device permission changed during the read.");
+              } catch (error) {
+                if (signal?.aborted) throw error;
+                if (!isCurrent()) return failure("NOT_AUTHORIZED", "Device permission changed during the read.");
+                return failure("READ_UNAVAILABLE", "The device did not return a usable reading.");
+              }
+            },
+          };
+        },
+      }, { name, optional: true });
+    }
+  },
+};

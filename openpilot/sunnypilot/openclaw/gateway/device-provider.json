@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "provider": "comma-sensors",
+  "capabilities": [
+    "location",
+    "cameras",
+    "snapshot"
+  ],
+  "capabilityAccess": {
+    "location": {
+      "status": [
+        "location.get"
+      ]
+    },
+    "cameras": {
+      "status": [
+        "camera.list"
+      ]
+    },
+    "snapshot": {
+      "observe": [
+        "comma.camera.snapshot.v1"
+      ]
+    }
+  },
+  "tools": {
+    "status": "onboard_status",
+    "observe": "onboard_snapshot"
+  }
+}

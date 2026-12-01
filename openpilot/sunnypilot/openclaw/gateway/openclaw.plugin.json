@@ -1,0 +1,64 @@
+{
+  "id": "comma-sensors",
+  "name": "Onboard computer sensors",
+  "version": "0.1.0",
+  "description": "On-demand GNSS and camera reads from assigned onboard computers.",
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "tools": [
+      "onboard_status",
+      "onboard_snapshot"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "devices"
+    ],
+    "properties": {
+      "devices": {
+        "type": "array",
+        "maxItems": 64,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "nodeId",
+            "profileId",
+            "commands"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            },
+            "nodeId": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "profileId": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            },
+            "commands": {
+              "type": "array",
+              "uniqueItems": true,
+              "minItems": 1,
+              "items": {
+                "enum": [
+                  "location.get",
+                  "camera.list",
+                  "comma.camera.snapshot.v1"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

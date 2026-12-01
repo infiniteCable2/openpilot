@@ -94,5 +94,27 @@ class NodeTests(unittest.TestCase):
       self.assertEqual(json.loads(snap({"deviceId": "cabin"})["payloadJSON"]), {"id": "cabin"})
 
 
+  def test_cabin_revocation_during_managed_camera_read(self):
+    p = Parameters(ICOpenClawNode=True, ICOpenClawCamera=True, ICOpenClawCabin=True, RecordFront=True)
+    announced = node.commands(p)
+    for cmd in (node.MANAGED_SNAPSHOT, "camera.list"):
+      p["ICOpenClawCabin"] = True
+      def read(native, args, params):
+        params["ICOpenClawCabin"] = False
+        if native == "camera.snap":
+          return {"base64": "fixture"}
+        self.assertEqual(native, "camera.list")
+        return {"devices": [{"id": "road"}, {"id": "cabin"}]}
+      with patch.object(node, "handle", side_effect=read):
+        payload = {"id": "test", "nodeId": "unit", "command": cmd,
+                   "paramsJSON": json.dumps({"deviceId": "cabin"} if cmd == node.MANAGED_SNAPSHOT else {})}
+        result = node.invoke(payload, "unit", announced, p)
+        if cmd == node.MANAGED_SNAPSHOT:
+          self.assertEqual(result["error"]["code"], "NOT_ENABLED")
+          self.assertNotIn("payloadJSON", result)
+        else:
+          self.assertEqual(json.loads(result["payloadJSON"]), {"devices": [{"id": "road"}]})
+
+
 if __name__ == "__main__":
   unittest.main()
