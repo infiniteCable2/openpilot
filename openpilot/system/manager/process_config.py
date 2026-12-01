@@ -59,6 +59,9 @@ def qcomgps(started: bool, params: Params, CP: car.CarParams) -> bool:
 def always_run(started: bool, params: Params, CP: car.CarParams) -> bool:
   return True
 
+def openclaw_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return params.get_bool("ICOpenClawNode")
+
 def only_onroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started
 
@@ -113,6 +116,7 @@ def and_(*fns):
   return lambda *args: operator.and_(*(fn(*args) for fn in fns))
 
 procs = [
+  PythonProcess("openclaw_node", "openpilot.sunnypilot.openclaw.node", openclaw_enabled, enabled=COMMA_HARDWARE),
   DaemonProcess("manage_athenad", "openpilot.system.athena.manage_athenad", "AthenadPid", always_run),
 
   NativeProcess("loggerd", "openpilot/system/loggerd", ["./loggerd"], logging),

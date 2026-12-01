@@ -1,0 +1,108 @@
+import base64
+import hashlib
+import io
+import json
+import os
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from openpilot.sunnypilot.openclaw import node, sensors
+from openpilot.sunnypilot.openclaw.pairing import identity, save_profile
+from openpilot.sunnypilot.openclaw.test_node import Parameters
+
+
+class TransportTests(unittest.TestCase):
+  def test_bootstrap_then_resume_over_tls(self):
+    from websockets.sync.server import serve
+    with tempfile.TemporaryDirectory() as dirname:
+      root = Path(dirname)
+      cert, key = root / "localhost.crt", root / "localhost.key"
+      subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048", "-keyout", str(key),
+                      "-out", str(cert), "-days", "1", "-subj", "/CN=localhost", "-addext",
+                      "subjectAltName=IP:127.0.0.1"], check=True, capture_output=True)
+      ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+      ctx.load_cert_chain(cert, key)
+      keys = identity(root)
+      device = hashlib.sha256(keys[1]).hexdigest()
+      params = Parameters(ICOpenClawNode=True, ICOpenClawLocation=True)
+      calls, errors = [], []
+
+      def gateway(ws):
+        try:
+          ws.send(json.dumps({"type": "event", "event": "connect.challenge", "payload": {"nonce": "local-test"}}))
+          req = json.loads(ws.recv(timeout=5))
+          connect = req["params"]
+          expected = {"bootstrapToken": "first"} if not calls else {"deviceToken": "issued"}
+          self.assertEqual(connect["auth"], expected)
+          self.assertEqual(connect["device"]["id"], device)
+          timestamp = connect["device"]["signedAt"]
+          secret = next(iter(expected.values()))
+          proof = f"v3|{device}|node-host|node|node||{timestamp}|{secret}|local-test|linux|comma-4"
+          keys[0].public_key().verify(base64.urlsafe_b64decode(connect["device"]["signature"] + "=="), proof.encode())
+          ws.send(json.dumps({"type": "res", "id": req["id"], "ok": True, "payload": {
+            "type": "hello-ok", "protocol": 4, "auth": {"deviceToken": "issued"}}}))
+          for command, ok in [("location.get", True), ("system.run", False)]:
+            ws.send(json.dumps({"type": "event", "event": "node.invoke.request", "payload": {
+              "id": "test-invoke", "nodeId": device, "command": command}}))
+            result = json.loads(ws.recv(timeout=5))
+            self.assertEqual(result["method"], "node.invoke.result")
+            self.assertIs(result["params"]["ok"], ok)
+            if ok:
+              self.assertEqual(json.loads(result["params"]["payloadJSON"]), {"source": "synthetic"})
+            if not ok:
+              params["ICOpenClawNode"] = False
+            ws.send(json.dumps({"type": "res", "id": result["id"], "ok": True}))
+          calls.append(expected)
+        except Exception as error:
+          errors.append(error)
+
+      with serve(gateway, "127.0.0.1", 0, ssl=ctx) as server:
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+          profile = {"url": f"wss://127.0.0.1:{server.socket.getsockname()[1]}", "bootstrapToken": "first",
+                     "tlsFingerprint": hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()}
+          save_profile(root, profile)
+          with patch.dict(os.environ, {"SSL_CERT_FILE": str(cert), "no_proxy": "127.0.0.1"}), patch.object(
+            node, "handle", return_value={"source": "synthetic"}
+          ):
+            for attempt in range(2):
+              params["ICOpenClawNode"] = True
+              profile = json.loads((root / "pairing.json").read_bytes())
+              if attempt:
+                self.assertNotIn("bootstrapToken", profile)
+              node.session(params, root, profile, keys)
+          self.assertEqual(errors, [])
+          self.assertEqual(len(calls), 2)
+        finally:
+          server.shutdown()
+          worker.join(5)
+
+  def test_nv12_snapshot_and_freshness(self):
+    from PIL import Image
+    buf = SimpleNamespace(width=8, height=4, stride=12, uv_offset=48, data=bytes([128]) * 72)
+    class Client:
+      timestamp_eof = time.monotonic_ns()
+      def __init__(self, *_):
+        pass
+      def connect(self, blocking):
+        return not blocking
+      def recv(self, timeout_ms):
+        return buf
+    with patch.dict(sys.modules, {"msgq.visionipc": SimpleNamespace(VisionIpcClient=Client)}):
+      for width, size in [(1, (1, 1)), (640, (4, 2))]:
+        frame = sensors.camera("road", {"road": 1}, width, 80)
+        with Image.open(io.BytesIO(base64.b64decode(frame["base64"]))) as decoded:
+          self.assertEqual(decoded.size, size)
+          self.assertEqual(decoded.format, "JPEG")
+      Client.timestamp_eof = time.monotonic_ns() - 3_000_000_000
+      with self.assertRaises(sensors.ReadingError):
+        sensors.camera("road", {"road": 1}, 640, 80)

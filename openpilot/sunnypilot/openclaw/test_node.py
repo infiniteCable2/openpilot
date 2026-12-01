@@ -1,0 +1,98 @@
+import base64
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from openpilot.sunnypilot.openclaw import node
+from openpilot.sunnypilot.openclaw.pairing import connect_params, decode_setup, identity, save_profile
+from openpilot.sunnypilot.openclaw.sensors import gnss_result, ReadingError
+
+
+class Parameters(dict):
+  def get_bool(self, key):
+    return self.get(key) is True
+
+  def put(self, key, value):
+    self[key] = value
+
+
+def setup_code(**changes):
+  data = {"url": "wss://gateway.example", "bootstrapToken": "synthetic", **changes}
+  return base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
+
+
+class NodeTests(unittest.TestCase):
+  def test_setup_and_persisted_device_identity(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      profile = decode_setup("oc-pair://" + setup_code())
+      save_profile(root, profile)
+      keys = identity(root)
+      proof = connect_params(profile, "sample", 123, keys, ["location.get"])
+      device = hashlib.sha256(keys[1]).hexdigest()
+      self.assertEqual(keys[1], identity(root)[1])
+      self.assertEqual(proof["device"]["id"], device)
+      signature = base64.urlsafe_b64decode(proof["device"]["signature"] + "==")
+      keys[0].public_key().verify(signature, f"v3|{device}|node-host|node|node||123|synthetic|sample|linux|comma-4".encode())
+      save_profile(root, {"deviceToken": "issued"}, expected=profile)
+      with self.assertRaises(ValueError):
+        save_profile(root, profile, expected=profile)
+      for name in ("pairing.json", "device.key"):
+        self.assertEqual((root / name).stat().st_mode & 0o777, 0o600)
+
+  def test_invalid_or_expired_setup(self):
+    for code in (setup_code(url="ws://example.org"), setup_code(url="wss://user@example.org"),
+                 setup_code(expiresAtMs=1), setup_code(tlsFingerprint="short"), "bad!"):
+      with self.subTest(code=code), self.assertRaises(ValueError):
+        decode_setup(code)
+
+  def test_precise_fix_and_stale_or_invalid_data(self):
+    fix = SimpleNamespace(latitude=1.0, longitude=2.0, horizontalAccuracy=5.5, unixTimestampMillis=100000, hasFix=True)
+    self.assertEqual(gnss_result(fix, 100010, 99999)["accuracyMeters"], 5.5)
+    for updates in ({"unixTimestampMillis": 1}, {"horizontalAccuracy": float("nan")}, {"latitude": 93}, {"hasFix": False}):
+      with self.subTest(updates=updates), self.assertRaises(ReadingError):
+        gnss_result(SimpleNamespace(**(vars(fix) | updates)), 100010, 99999)
+
+  def test_grants_and_wrong_target(self):
+    params = Parameters(ICOpenClawNode=True, ICOpenClawLocation=True)
+    advertised = node.commands(params)
+    self.assertEqual(advertised, ["location.get"])
+    msg = {"id": "request", "nodeId": "unit", "command": "location.get"}
+    with self.assertRaises(ValueError):
+      node.invoke(msg, "different-unit", advertised, params)
+    for command in ("system.run", "camera.snap", "can"):
+      self.assertFalse(node.invoke(msg | {"command": command}, "unit", advertised, params)["ok"])
+    def revoke(*_):
+      params["ICOpenClawLocation"] = False
+      return {"lat": 1}
+    with patch.object(node, "handle", side_effect=revoke):
+      reply = node.invoke(msg, "unit", advertised, params)
+      self.assertEqual(reply["error"]["code"], "NOT_ENABLED")
+      self.assertNotIn("payloadJSON", reply)
+
+  def test_camera_sources_and_cabin_permissions(self):
+    params = Parameters(ICOpenClawNode=True, ICOpenClawCamera=True, ICOpenClawCabin=True, RecordFront=False)
+    msg = {"id": "r", "nodeId": "unit", "command": "camera.snap"}
+    from openpilot.sunnypilot.openclaw import sensors
+    def fake_camera(key, streams, *_):
+      if key not in streams:
+        raise ReadingError("CAMERA_UNAVAILABLE", "Camera offline")
+      return {"id": key}
+    with (
+      patch.object(sensors, "camera_sources", side_effect=lambda cabin: {"road": 1, **({"cabin": 2} if cabin else {})}),
+      patch.object(sensors, "camera", side_effect=fake_camera),
+    ):
+      def snap(args):
+        return node.invoke(msg | {"paramsJSON": json.dumps(args)}, "unit", node.commands(params), params)
+      self.assertTrue(snap({"deviceId": "road", "format": "jpg", "quality": 0.95, "maxWidth": 1600})["ok"])
+      self.assertFalse(snap({"facing": "front"})["ok"])
+      params["RecordFront"] = True
+      self.assertEqual(json.loads(snap({"deviceId": "cabin"})["payloadJSON"]), {"id": "cabin"})
+
+
+if __name__ == "__main__":
+  unittest.main()

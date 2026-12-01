@@ -1,6 +1,7 @@
 from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl
 from openpilot.selfdrive.ui.mici.layouts.settings.icfingerprint import FingerprintLayoutMici
+from openpilot.selfdrive.ui.mici.layouts.settings.openclaw import OpenClawLayout
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.multilang import tr
@@ -26,9 +27,13 @@ class ICTogglesLayoutMici(NavScroller):
 
     fingerprint_btn = BigButton(tr("fingerprint"))
     fingerprint_btn.set_click_callback(lambda: gui_app.push_widget(FingerprintLayoutMici()))
+    node_btn = BigButton(tr("OpenClaw Node"))
+    node_btn.set_click_callback(lambda: gui_app.push_widget(OpenClawLayout()))
+    node_btn.set_enabled(lambda: ui_state.is_offroad())
 
     self._scroller.add_widgets([
       fingerprint_btn,
+      node_btn,
       enable_curvature_correction,
       enable_long_comfort_mode,
       enable_sl_control,
