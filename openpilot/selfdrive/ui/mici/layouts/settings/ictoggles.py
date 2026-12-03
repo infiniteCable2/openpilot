@@ -1,5 +1,5 @@
 from openpilot.system.ui.widgets.scroller import NavScroller
-from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl
+from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl, BigToggle
 from openpilot.selfdrive.ui.mici.layouts.settings.icfingerprint import FingerprintLayoutMici
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -23,6 +23,13 @@ class ICTogglesLayoutMici(NavScroller):
     show_egpu_temperatures      = BigParamControl("Show eGPU Temperatures", "ICShowEgpuTemperatures")
     enable_curvatured           = BigParamControl("Enable Dynamic Steering Learner", "EnableCurvatureD")
     show_curvatured_graph       = BigParamControl("Show Dynamic Steering Learner Graph", "ShowDynamicSteeringLearnerGraph")
+    self._battery_shutdown = BigToggle(
+      tr("Battery Shutdown"),
+      initial_state=ui_state.params.get("ICBatteryShutdown", return_default=True),
+      toggle_callback=self._set_battery_shutdown,
+      description=tr("Shut down on low voltage or an empty energy budget. With this and the offroad timer off, the device may drain the vehicle battery."),
+    )
+    self._battery_shutdown.set_enabled(ui_state.is_offroad)
 
     fingerprint_btn = BigButton(tr("fingerprint"))
     fingerprint_btn.set_click_callback(lambda: gui_app.push_widget(FingerprintLayoutMici()))
@@ -42,6 +49,7 @@ class ICTogglesLayoutMici(NavScroller):
       show_egpu_temperatures,
       enable_curvatured,
       show_curvatured_graph,
+      self._battery_shutdown,
     ])
 
     # Toggle lists
@@ -77,9 +85,16 @@ class ICTogglesLayoutMici(NavScroller):
     super().show_event()
     self._update_toggles()
 
+  def _set_battery_shutdown(self, enabled: bool):
+    if ui_state.is_offroad():
+      ui_state.params.put_bool("ICBatteryShutdown", enabled, block=True)
+    else:
+      self._battery_shutdown.set_checked(ui_state.params.get("ICBatteryShutdown", return_default=True))
+
   def _update_toggles(self):
     ui_state.update_params()
 
     # Refresh toggles from params to mirror external changes
     for key, item in self._refresh_toggles:
       item.set_checked(ui_state.params.get_bool(key))
+    self._battery_shutdown.set_checked(ui_state.params.get("ICBatteryShutdown", return_default=True))

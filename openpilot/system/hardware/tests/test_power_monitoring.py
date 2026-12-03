@@ -134,6 +134,38 @@ class TestPowerMonitoring(OpenpilotTestCase):
                             (ssb - start_time) > DELAY_SHUTDOWN_TIME_S)
     assert pm.should_shutdown(ignition, True, start_time, True)
 
+  @parameterized.expand([(False, False), (True, False), (False, True), (True, True)])
+  def test_battery_shutdown_toggle(self, low_voltage, empty_budget):
+    pm = PowerMonitoring()
+    self.params.put("MaxTimeOffroad", 0, block=True)
+    pm.car_voltage_mV = VOLTAGE_BELOW_PAUSE_CHARGING if low_voltage else GOOD_VOLTAGE
+    pm.car_battery_capacity_uWh = 0 if empty_budget else CAR_BATTERY_CAPACITY_uWh
+    offroad = ssb
+    set_mock_time(offroad + DELAY_SHUTDOWN_TIME_S + 1)
+
+    assert self.params.get("ICBatteryShutdown") is None
+    assert pm.should_shutdown(False, True, offroad, True) == (low_voltage or empty_budget)
+    self.params.put_bool("ICBatteryShutdown", False, block=True)
+    assert not pm.should_shutdown(False, True, offroad, True)
+    self.params.put_bool("ICBatteryShutdown", True, block=True)
+    assert pm.should_shutdown(False, True, offroad, True) == (low_voltage or empty_budget)
+
+  def test_battery_shutdown_disabled_preserves_other_shutdown_paths(self):
+    pm = PowerMonitoring()
+    self.params.put_bool("ICBatteryShutdown", False, block=True)
+    pm.car_voltage_mV = VOLTAGE_BELOW_PAUSE_CHARGING
+    pm.car_battery_capacity_uWh = 0
+    offroad = ssb
+
+    self.params.put("MaxTimeOffroad", 10, block=True)
+    set_mock_time(offroad + 601)
+    assert pm.should_shutdown(False, True, offroad, True)
+
+    self.params.put("MaxTimeOffroad", 0, block=True)
+    self.params.put_bool("ForcePowerDown", True, block=True)
+    set_mock_time(offroad + 1)
+    assert pm.should_shutdown(False, False, offroad, True)
+
   # Test to check policy of not stopping charging when DisablePowerDown is set
   def test_disable_power_down(self, mocker):
     POWER_DRAW = 0 # To stop shutting down for other reasons

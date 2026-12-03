@@ -160,6 +160,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
 	{"EnableSLPredReactToSL", {PERSISTENT, BOOL}},
 	{"EnableSLPredReactToCurves", {PERSISTENT, BOOL}},
 	{"BatteryDetails", {PERSISTENT, BOOL}},
+	{"ICBatteryShutdown", {PERSISTENT, BOOL, "1"}},
 	{"ShowDynamicSteeringLearnerGraph", {PERSISTENT, BOOL}},
 	{"ForceRHDForBSM", {PERSISTENT, BOOL}},
 	{"DisableCarSteerAlerts", {PERSISTENT, BOOL}},

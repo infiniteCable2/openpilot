@@ -1213,3 +1213,13 @@ msgstr "Schritt {step}/{total}"
 msgid "{percent} % | {step}"
 msgstr "{percent} % | {step}"
 
+#: openpilot/selfdrive/ui/layouts/settings/ictoggles.py
+#: openpilot/selfdrive/ui/mici/layouts/settings/ictoggles.py
+msgid "Battery Shutdown"
+msgstr "Batterieabschaltung"
+
+#: openpilot/selfdrive/ui/layouts/settings/ictoggles.py
+#: openpilot/selfdrive/ui/mici/layouts/settings/ictoggles.py
+msgid "Shut down on low voltage or an empty energy budget. With this and the offroad timer off, the device may drain the vehicle battery."
+msgstr "Schaltet das Gerät bei Unterspannung oder leerem Energiebudget ab. Sind dieser Schalter und das Offroad-Zeitlimit aus, kann das Gerät die Fahrzeugbatterie entladen."
+
