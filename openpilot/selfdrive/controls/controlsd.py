@@ -85,7 +85,6 @@ class Controls(ControlsExt):
 
     self.LoC = LongControl(self.CP, self.CP_SP)
     self.VM = VehicleModel(self.CP)
-    self.curvatured = CurvatureDController() if self.CP.steerControlType == car.CarParams.SteerControlType.curvature else None
     self.LaC: LatControl
     if (self.CP.steerControlType == car.CarParams.SteerControlType.angle):
       self.LaC = LatControlAngle(self.CP, self.CP_SP, self.CI, DT_CTRL)
@@ -96,7 +95,9 @@ class Controls(ControlsExt):
     elif self.CP.lateralTuning.which() == 'torque':
       self.LaC = LatControlTorque(self.CP, self.CP_SP, self.CI, DT_CTRL)
 
-    self.LaC = ControlsExt.initialize_lateral_control(self, self.LaC, self.CI, DT_CTRL)
+    if not isinstance(self.LaC, LatControlCurvature):
+      self.LaC = ControlsExt.initialize_lateral_control(self, self.LaC, self.CI, DT_CTRL)
+    self.curvatured = CurvatureDController() if isinstance(self.LaC, LatControlCurvature) else None
 
   def update(self):
     self.sm.update(15)
@@ -110,7 +111,7 @@ class Controls(ControlsExt):
     if self.param_counter >= 100:
       self.param_counter = 0
       self.enable_curvature_controller = self.params.get_bool("EnableCurvatureController")
-      if self.CP.steerControlType == car.CarParams.SteerControlType.curvature:
+      if isinstance(self.LaC, LatControlCurvature):
         self.LaC.set_pid_enabled(self.enable_curvature_controller)
       self.enable_smooth_steer = self.params.get_bool("EnableSmoothSteer")
       self.enable_speed_limit_control = self.params.get_bool("EnableSpeedLimitControl")
@@ -194,7 +195,7 @@ class Controls(ControlsExt):
     if self.enable_smooth_steer:
       new_desired_curvature = self.smooth_steer.update(new_desired_curvature)
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
-    if self.CP.steerControlType == car.CarParams.SteerControlType.curvature:
+    if self.curvatured is not None and isinstance(self.LaC, LatControlCurvature):
       self.curvatured.update_from_submaster(self.sm)
       self.LaC.set_steering_slightly_pressed(CS_IC.steeringSlightlyPressed)
       apply_correction = CC.latActive and self.enable_curvatured
