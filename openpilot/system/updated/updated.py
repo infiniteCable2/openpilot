@@ -18,6 +18,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
 from openpilot.common.hardware import AGNOS, HARDWARE
 from openpilot.common.version import SP_BRANCH_MIGRATIONS
+from openpilot.system.updated.progress import UpdatePhase, run_git_fetch
 
 LOCK_FILE = os.getenv("UPDATER_LOCK_FILE", "/tmp/safe_staging_overlay.lock")
 STAGING_ROOT = os.getenv("UPDATER_STAGING_ROOT", "/data/safe_staging")
@@ -359,9 +360,13 @@ class Updater:
     else:
       cloudlog.info(f"up to date on {cur_branch} ({str(cur_commit)[:7]})")
 
+  def publish_progress(self, phase: UpdatePhase, percent: int | None = None) -> None:
+    self.params.put("UpdaterProgress", str(phase) if percent is None else f"{phase}:{percent}", block=True)
+
   def fetch_update(self, force: bool = False) -> None:
     cloudlog.info("attempting git fetch inside staging overlay")
 
+    self.publish_progress(UpdatePhase.FETCH)
     self.params.put("UpdaterState", "downloading...", block=True)
 
     # TODO: cleanly interrupt this and invalidate old update
@@ -377,10 +382,11 @@ class Updater:
       self.fetch_update_force(branch)
       return
 
-    git_fetch_output = run(["git", "fetch", "origin", branch], OVERLAY_MERGED)
+    git_fetch_output = run_git_fetch(["git", "fetch", "--progress", "origin", branch], OVERLAY_MERGED, self.publish_progress)
     cloudlog.info("git fetch success: %s", git_fetch_output)
 
     cloudlog.info("git reset in progress")
+    self.publish_progress(UpdatePhase.APPLY)
     # Check out without running the installed LFS client, the new checkout installs its own below
     nolfs = ["-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "-c", "core.hooksPath=/dev/null"]
     cmds = [
@@ -396,7 +402,10 @@ class Updater:
     cloudlog.info("git reset success: %s", '\n'.join(r))
 
     # Only checkouts with LFS files need a client, so release updates don't depend on git-lfs
-    if run(["git", "ls-files", ":(attr:filter=lfs)"], OVERLAY_MERGED):
+    has_lfs = bool(run(["git", "ls-files", ":(attr:filter=lfs)"], OVERLAY_MERGED))
+    if has_lfs or AGNOS:
+      self.publish_progress(UpdatePhase.EXTRA)
+    if has_lfs:
       lfs = os.path.join(OVERLAY_MERGED, "tools/lfs.sh")
       run([lfs, "pull"] if os.path.isfile(lfs) else ["git", "lfs", "pull"], OVERLAY_MERGED)
 
@@ -405,12 +414,16 @@ class Updater:
       handle_agnos_update()
 
     # Create the finalized, ready-to-swap update
+    self.publish_progress(UpdatePhase.FINALIZE)
     self.params.put("UpdaterState", "finalizing update...", block=True)
     finalize_update()
     cloudlog.info("finalize success!")
 
   def fetch_update_force(self, branch: str) -> None:
-    git_fetch_output = run(["git", "-c", "fetch.recurseSubmodules=false", "fetch", "--no-recurse-submodules", "--prune", "origin", branch], OVERLAY_MERGED)
+    git_fetch_output = run_git_fetch(
+      ["git", "-c", "fetch.recurseSubmodules=false", "fetch", "--progress", "--no-recurse-submodules", "--prune", "origin", branch],
+      OVERLAY_MERGED, self.publish_progress,
+    )
     cloudlog.info("force download git fetch success: %s", git_fetch_output)
 
     def run_cmds(label: str, cmds: list[list[str]]) -> list[str]:
@@ -418,6 +431,7 @@ class Updater:
       cloudlog.info("%s success: %s", label, '\n'.join(results))
       return results
 
+    self.publish_progress(UpdatePhase.APPLY)
     cloudlog.info("force download: tearing down current submodule state before checkout")
     pre_checkout_cmds = [
       ["git", "submodule", "sync", "--recursive"],
@@ -446,9 +460,11 @@ class Updater:
 
     # TODO: show agnos download progress
     if AGNOS:
+      self.publish_progress(UpdatePhase.EXTRA)
       handle_agnos_update()
 
     # Create the finalized, ready-to-swap update
+    self.publish_progress(UpdatePhase.FINALIZE)
     self.params.put("UpdaterState", "finalizing update...")
     finalize_update()
     cloudlog.info("force download finalize success!")
@@ -484,6 +500,7 @@ def main() -> None:
 
     # set initial state
     params.put("UpdaterState", "idle", block=True)
+    params.remove("UpdaterProgress")
 
     # Run the update loop
     first_run = True
@@ -507,6 +524,7 @@ def main() -> None:
         update_failed_count += 1
 
         # check for update
+        updater.publish_progress(UpdatePhase.CHECK)
         params.put("UpdaterState", "checking...", block=True)
         updater.check_for_update()
 
@@ -538,6 +556,7 @@ def main() -> None:
 
       try:
         params.put("UpdaterState", "idle", block=True)
+        params.remove("UpdaterProgress")
         update_successful = (update_failed_count == 0)
         updater.set_params(update_successful, update_failed_count, exception)
       except Exception:

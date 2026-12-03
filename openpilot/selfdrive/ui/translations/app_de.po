@@ -1169,3 +1169,47 @@ msgstr[1] "vor {} Minuten"
 msgid "✓ SUBSCRIBED"
 msgstr "✓ ABONNIERT"
 
+#: openpilot/selfdrive/ui/mici/layouts/settings/update_progress.py
+msgid "Checking update"
+msgstr "Update prüfen"
+
+#: openpilot/selfdrive/ui/mici/layouts/settings/update_progress.py
+msgid "Finalizing update"
+msgstr "Abschließen"
+
+#: openpilot/selfdrive/ui/mici/layouts/settings/update_progress.py
+msgid "Preparing Git"
+msgstr "Git vorbereiten"
+
+#: openpilot/selfdrive/ui/mici/layouts/settings/update_progress.py
+msgid "Packing Git"
+msgstr "Daten packen"
+
+#: openpilot/selfdrive/ui/mici/layouts/settings/update_progress.py
+msgid "Downloading Git"
+msgstr "Git wird geladen"
+
+#: openpilot/selfdrive/ui/mici/layouts/settings/update_progress.py
+msgid "Unpacking Git"
+msgstr "Git entpacken"
+
+#: openpilot/selfdrive/ui/mici/layouts/settings/update_progress.py
+msgid "Resolving deltas"
+msgstr "Deltas auflösen"
+
+#: openpilot/selfdrive/ui/mici/layouts/settings/update_progress.py
+msgid "Applying files"
+msgstr "Dateien ablegen"
+
+#: openpilot/selfdrive/ui/mici/layouts/settings/update_progress.py
+msgid "Extra data"
+msgstr "Zusatzdaten"
+
+#: openpilot/selfdrive/ui/mici/layouts/settings/update_progress.py
+msgid "Step {step}/{total}"
+msgstr "Schritt {step}/{total}"
+
+#: openpilot/selfdrive/ui/mici/layouts/settings/update_progress.py
+msgid "{percent} % | {step}"
+msgstr "{percent} % | {step}"
+
