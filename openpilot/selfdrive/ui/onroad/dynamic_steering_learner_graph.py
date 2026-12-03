@@ -98,15 +98,15 @@ class DynamicSteeringLearnerGraph(Widget):
     if lcp_frame != self._cached_lcp_frame:
       abs_curvatures = np.abs(self._plot_x).astype(np.float64)
       # Recomputes only when lateralCurvatureParameters changes (4Hz); cached across UI frames.
-      self._cached_fit_curve = CurvatureDLookup.interp_curve_value(
+      self._cached_fit_curve = np.asarray(CurvatureDLookup.interp_curve_value(
         fit_corrections, fit_valid, v_ego, abs_curvatures
-      )
+      ))
       # Preview is only populated when ShowDynamicSteeringLearnerGraph is on.
       has_preview = preview_corrections.shape == fit_corrections.shape and np.any(preview_corrections)
       if has_preview:
-        self._cached_preview_curve = CurvatureDLookup.interp_curve_value(
+        self._cached_preview_curve = np.asarray(CurvatureDLookup.interp_curve_value(
           preview_corrections, preview_valid, v_ego, abs_curvatures, apply=False
-        )
+        ))
       else:
         self._cached_preview_curve.fill(0.0)
       self._cached_min_y, self._cached_max_y = self._compute_y_bounds(self._cached_preview_curve, self._cached_fit_curve)
@@ -118,10 +118,10 @@ class DynamicSteeringLearnerGraph(Widget):
     if not self._display_enabled:
       return
 
-    sm = ui_state.sm
-    if sm.recv_frame["carState"] < ui_state.started_frame or sm.recv_frame["controlsState"] < ui_state.started_frame:
+    if not (ui_state.received_since_started("carState") and ui_state.received_since_started("controlsState")):
       return
 
+    sm = ui_state.sm
     # When curvatured is not running for this car, render a placeholder instead of
     # doing any interpolation work.
     lcp = sm["lateralCurvatureParameters"]
