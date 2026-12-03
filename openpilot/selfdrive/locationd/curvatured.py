@@ -213,7 +213,7 @@ class CurvatureDLookup:
     max_bucket_idx = cls.max_supported_bucket_index(float(cls.SPEED_ANCHORS[speed_idx]))
     if max_bucket_idx is not None:
       mask[:max_bucket_idx + 1] = True
-    mask.flags.writeable = False
+    mask.setflags(write=False)
     return mask
 
   @classmethod

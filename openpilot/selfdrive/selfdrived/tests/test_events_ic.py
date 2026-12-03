@@ -20,7 +20,7 @@ class TestEventsIC(unittest.TestCase):
     self.events_ic.add(EventNameIC.radarDisableFailed)
 
     self.assertEqual(state_machine.update(self.events), (False, False))
-    self.assertIn(ET.NO_ENTRY, state_machine.current_alert_types)
+    assert ET.NO_ENTRY in state_machine.current_alert_types
     self.assertEqual(len(self.events.to_msg()), 1)
     self.assertEqual(self.events.to_msg()[0].name, log.OnroadEvent.EventName.pcmEnable)
 

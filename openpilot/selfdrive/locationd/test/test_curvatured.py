@@ -144,8 +144,8 @@ class TestCurvatureEstimator(OpenpilotTestCase):
     for v in (20.0, 33.0, 34.0):
       limit = lut.MAX_LAT_ACCEL_APPLY / v ** 2
       k = np.linspace(0.0, limit * 1.01, 301)
-      actual = lut.interp_curve_value(fit, valid, v, k)
-      scalar = [lut.interp_curve_value(fit, valid, v, float(point)) for point in k]
+      actual = np.asarray(lut.interp_curve_value(fit, valid, v, k))
+      scalar = [float(lut.interp_curve_value(fit, valid, v, float(point))) for point in k]
       np.testing.assert_allclose(scalar, actual, atol=1e-10)
       assert np.all(np.abs(actual) <= 0.5 * k)
       assert actual[-1] == 0.0
