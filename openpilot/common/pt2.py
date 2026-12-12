@@ -72,11 +72,9 @@ class PT2Filter:
 
   def compute_saturation_steps(self, w0: float, zeta: float, dt: float) -> int:
     """
-    Berechnet eine Abschätzung der Schritte, bis der Filter (95% des Endwerts) erreicht ist.
-
-    Wir nutzen hier die Abschätzung:
+    Estimate the number of steps for the filter to reach 95% of its final value.
         T_s = 4 / (zeta * w0)
-    und setzen N = T_s / dt.
+        N = T_s / dt
     """
     Ts = 4.0 / (zeta * w0)
     N = Ts / dt

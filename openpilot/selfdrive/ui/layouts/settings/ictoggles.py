@@ -39,6 +39,9 @@ DESCRIPTIONS = {
   "BatteryDetails": tr_noop(
     "Display battery detail panel"
   ),
+  "ICBatteryShutdown": tr_noop(
+    "Shut down on low voltage or an empty energy budget. With this and the offroad timer off, the device may drain the vehicle battery."
+  ),
   "ForceRHDForBSM": tr_noop(
     "Switch BSM detection side to RHD. Driver is on the right side."
   ),
@@ -130,16 +133,22 @@ class ICTogglesLayout(Widget):
         "chffr_wheel.png",
         False,
       ),
+      "ICBatteryShutdown": (
+        lambda: tr("Battery Shutdown"),
+        DESCRIPTIONS["ICBatteryShutdown"],
+        "settings.png",
+        False,
+      ),
     }
 
     self._toggles = {}
     self._locked_toggles = set()
-    self._offroad_only_toggles = {"EnableCurvatureD"}
+    self._offroad_only_toggles = {"EnableCurvatureD", "ICBatteryShutdown"}
     for param, (title, desc, icon, needs_restart) in self._toggle_defs.items():
       toggle = toggle_item(
         title,
         desc,
-        self._params.get_bool(param),
+        self._get_toggle_state(self._params, param),
         callback=lambda state, p=param: self._toggle_callback(state, p),
         icon=icon,
       )
@@ -148,7 +157,7 @@ class ICTogglesLayout(Widget):
         locked = self._params.get_bool(param + "Lock")
       except UnknownKeyName:
         locked = False
-      toggle.action_item.set_enabled(not locked)
+      toggle.action_item.set_enabled(not locked and (param not in self._offroad_only_toggles or ui_state.is_offroad()))
 
       # Make description callable for live translation
       additional_desc = ""
@@ -179,10 +188,9 @@ class ICTogglesLayout(Widget):
     # Use ui_state's params cache (refreshed in own thread at 5Hz) to avoid extra IPC roundtrips
     ui_state.update_params()
 
-    # TODO: make a param control list item so we don't need to manage internal state as much here
     # refresh toggles from params to mirror external changes
     for param in self._toggle_defs:
-      self._toggles[param].action_item.set_state(ui_state.params.get_bool(param))
+      self._toggles[param].action_item.set_state(self._get_toggle_state(ui_state.params, param))
 
     # these toggles need restart, block while engaged
     for toggle_def in self._toggle_defs:
@@ -196,10 +204,19 @@ class ICTogglesLayout(Widget):
     if "EnableCurvatureD" not in self._locked_toggles:
       self._toggles["EnableCurvatureD"].action_item.set_enabled(ui_state.is_offroad())
 
+  @staticmethod
+  def _get_toggle_state(params: Params, param: str) -> bool:
+    if param == "ICBatteryShutdown":
+      return params.get(param, return_default=True)
+    return params.get_bool(param)
+
   def _render(self, rect):
     self._scroller.render(rect)
 
   def _toggle_callback(self, state: bool, param: str):
-    self._params.put_bool(param, state)
+    if param == "ICBatteryShutdown" and not ui_state.is_offroad():
+      self._toggles[param].action_item.set_state(self._get_toggle_state(self._params, param))
+      return
+    self._params.put_bool(param, state, block=param == "ICBatteryShutdown")
     if self._toggle_defs[param][3]:
       self._params.put_bool("OnroadCycleRequested", True)

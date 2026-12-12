@@ -364,7 +364,7 @@ def get_car_params_callback(rc, pm, msgs, fingerprint):
     can_msgs = ([CanData(can.address, can.dat, can.src) for can in m.can] for m in msgs if m.which() == "can")
     cached_params_raw = params.get("CarParamsCache")
     assert next(can_msgs, None), "CAN messages are required for fingerprinting"
-    assert os.environ.get("SKIP_FW_QUERY", False) or cached_params_raw is not None, \
+    assert os.environ.get("SKIP_FW_QUERY") or cached_params_raw is not None, \
             "CarParamsCache is required for fingerprinting. Make sure to keep carParams msgs in the logs."
 
     def can_recv(wait_for_one: bool = False) -> list[list[CanData]]:
@@ -460,7 +460,7 @@ CONFIGS = [
     proc_name="controlsd",
     pubs=["vehicleParameters", "lateralTorqueParameters", "lateralCurvatureParameters", "modelV2", "selfdriveState",
           "extrinsicsCalibration", "deviceMotion", "longitudinalPlan", "longitudinalPlanIC", "carState", "carOutput",
-          "driverMonitoringState", "onroadEvents", "driverAssistance"],
+          "driverMonitoringState", "onroadEvents", "driverAssistance", "carStateIC"],
     subs=["carControl", "carControlIC", "controlsState", "controlsStateIC"],
     ignore=["logMonoTime", ],
     init_callback=get_car_params_callback,
@@ -559,7 +559,7 @@ CONFIGS = [
   ),
   ProcessConfig(
     proc_name="curvatured",
-    pubs=["deviceMotion", "extrinsicsCalibration", "lateralDelay", "carState", "carStateIC", "carControl", "carControlIC", "controlsStateIC"],
+    pubs=["deviceMotion", "extrinsicsCalibration", "lateralDelay", "carState", "carStateIC", "carControl", "controlsStateIC"],
     subs=["lateralCurvatureParameters"],
     ignore=["logMonoTime"],
     init_callback=get_car_params_callback,

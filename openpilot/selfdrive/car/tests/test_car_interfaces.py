@@ -13,7 +13,6 @@ from opendbc.car.fw_versions import FW_QUERY_CONFIGS
 from opendbc.car.structs import CarParams
 from opendbc.car.mock.values import CAR as MOCK
 from opendbc.car.values import PLATFORMS
-from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_carControlIC
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
@@ -61,9 +60,8 @@ class TestCarInterfaces(OpenpilotTestCase):
     CC = car.CarControl.new_message(**cc_msg)
     CC = CC.as_reader()
     CC_SP = custom.CarControlSP.new_message(**cc_sp_msg)
-    CC_SP = convert_carControlSP(CC_SP.as_reader())
-    CC_IC = custom.CarControlIC.new_message(**cc_ic_msg)
-    CC_IC = convert_carControlIC(CC_IC.as_reader())
+    CC_SP = CC_SP.as_reader()
+    CC_IC = custom.CarControlIC.new_message(**cc_ic_msg).as_reader()
     for _ in range(10):
       car_interface.update([])
       car_interface.apply(CC, CC_SP, CC_IC, now_nanos)

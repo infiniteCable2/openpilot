@@ -18,10 +18,29 @@ from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
 from openpilot.selfdrive.controls.lib.latcontrol_curvature import LatControlCurvature
 from openpilot.selfdrive.locationd.helpers import Pose
 from openpilot.common.mock.generators import generate_deviceMotion
+from openpilot.common.params import Params
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 
 
 class TestLatControl(OpenpilotTestCase):
+
+  def test_curvature_car_ignores_stale_torque_toggles(self):
+    car_name = VOLKSWAGEN.VOLKSWAGEN_ID4_MK2
+    CarInterface = interfaces[car_name]
+    CP = CarInterface.get_non_essential_params(car_name)
+    CP_SP = CarInterface.get_non_essential_params_sp(CP, car_name)
+    CP_IC = CarInterface.get_non_essential_params_ic(CP, car_name)
+    CI = CarInterface(CP, CP_SP, CP_IC)
+    params = Params()
+    params.put_bool("EnforceTorqueControl", True, block=True)
+    params.put_bool("NeuralNetworkLateralControl", True, block=True)
+
+    assert CI.CP.steerControlType == car.CarParams.SteerControlType.curvature
+    tune_before = CI.CP.lateralTuning.which()
+    sunnypilot_interfaces.setup_interfaces(CI, params)
+    assert CI.CP.lateralTuning.which() == tune_before
+    assert not params.get_bool("EnforceTorqueControl")
+    assert not params.get_bool("NeuralNetworkLateralControl")
 
   @parameterized.expand([(HONDA.HONDA_CIVIC, LatControlPID), (TOYOTA.TOYOTA_RAV4, LatControlTorque),
                          (NISSAN.NISSAN_LEAF, LatControlAngle), (GM.CHEVROLET_BOLT_EUV, LatControlTorque),

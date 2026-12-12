@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import unittest
 
 import numpy as np
 
@@ -41,8 +42,10 @@ def make_controller():
   CP = SimpleNamespace(steerLimitTimer=1.0, lateralTuning=DummyLateralTuning())
   controller = LatControlCurvature(CP, None, None, DT)
   controller.set_pid_enabled(True)
-  controller.pid.i = INITIAL_I
-  return controller
+  pid = controller.pid
+  assert pid is not None
+  pid.i = INITIAL_I
+  return controller, pid
 
 
 def update_controller(controller, steering_pressed=False):
@@ -51,40 +54,39 @@ def update_controller(controller, steering_pressed=False):
   controller.update(True, CS, DummyVehicleModel(), params, False, 0.0, None, False, 0.0)
 
 
-def test_slight_steering_override_unwinds_integrator_over_ten_seconds():
-  controller = make_controller()
-  controller.set_steering_slightly_pressed(True)
+class TestLatControlCurvature(unittest.TestCase):
+  def test_slight_steering_override_unwinds_integrator_over_ten_seconds(self):
+    controller, pid = make_controller()
+    controller.set_steering_slightly_pressed(True)
 
-  half_steps = round(SLIGHT_STEERING_OVERRIDE_UNWIND_TIME / DT / 2)
-  for _ in range(half_steps):
-    update_controller(controller)
+    half_steps = round(SLIGHT_STEERING_OVERRIDE_UNWIND_TIME / DT / 2)
+    for _ in range(half_steps):
+      update_controller(controller)
 
-  assert np.isclose(controller.pid.i, np.sqrt(INITIAL_I * MIN_I), rtol=1e-6)
+    assert np.isclose(pid.i, np.sqrt(INITIAL_I * MIN_I), rtol=1e-6)
 
-  for _ in range(half_steps):
-    update_controller(controller)
+    for _ in range(half_steps):
+      update_controller(controller)
 
-  assert abs(controller.pid.i) <= MIN_I * (1.0 + 1e-12)
+    assert abs(pid.i) <= MIN_I * (1.0 + 1e-12)
 
+  def test_full_steering_override_keeps_fast_unwind(self):
+    controller, pid = make_controller()
+    controller.set_steering_slightly_pressed(True)
 
-def test_full_steering_override_keeps_fast_unwind():
-  controller = make_controller()
-  controller.set_steering_slightly_pressed(True)
+    for _ in range(round(1.0 / DT)):
+      update_controller(controller)
+    assert pid.i > MIN_I
 
-  for _ in range(round(1.0 / DT)):
-    update_controller(controller)
-  assert controller.pid.i > MIN_I
+    for _ in range(round(STEERING_OVERRIDE_UNWIND_TIME / DT)):
+      update_controller(controller, steering_pressed=True)
 
-  for _ in range(round(STEERING_OVERRIDE_UNWIND_TIME / DT)):
-    update_controller(controller, steering_pressed=True)
+    assert abs(pid.i) <= MIN_I * (1.0 + 1e-12)
 
-  assert abs(controller.pid.i) <= MIN_I * (1.0 + 1e-12)
+  def test_override_uses_default_fast_unwind_time(self):
+    _, pid = make_controller()
 
+    for _ in range(round(STEERING_OVERRIDE_UNWIND_TIME / DT)):
+      pid.update(0.0, override=True)
 
-def test_override_uses_default_fast_unwind_time():
-  controller = make_controller()
-
-  for _ in range(round(STEERING_OVERRIDE_UNWIND_TIME / DT)):
-    controller.pid.update(0.0, override=True)
-
-  assert abs(controller.pid.i) <= MIN_I * (1.0 + 1e-12)
+    assert abs(pid.i) <= MIN_I * (1.0 + 1e-12)
