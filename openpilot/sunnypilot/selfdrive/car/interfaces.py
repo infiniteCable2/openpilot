@@ -70,7 +70,7 @@ def _cleanup_unsupported_params(CP: structs.CarParams, CP_SP: structs.CarParamsS
     params.put_bool("NeuralNetworkLateralControl", False, block=True)
 
   if CP.steerControlType != structs.CarParams.SteerControlType.torque:
-    cloudlog.warning("Non-torque steering, cleaning up torque params")
+    cloudlog.warning("SteerControlType is not torque, cleaning up params")
     params.remove("NeuralNetworkLateralControl")
     params.remove("EnforceTorqueControl")
     params.remove("LateralJerkTorqueController")
