@@ -4,9 +4,27 @@
   "capabilities": [
     "location",
     "cameras",
-    "snapshot"
+    "snapshot",
+    "vehicle_status",
+    "driving_status",
+    "driver_monitoring",
+    "vehicle_energy",
+    "driving_context",
+    "vehicle_diagnostics",
+    "vehicle_surroundings",
+    "vehicle_events",
+    "vehicle_parked"
   ],
   "capabilityAccess": {
+    "vehicle_status": {"status": ["comma.vehicle_status.v1"]},
+    "driving_status": {"status": ["comma.driving_status.v1"]},
+    "driver_monitoring": {"status": ["comma.driver_monitoring.v1"]},
+    "vehicle_energy": {"status": ["comma.vehicle_energy.v1"]},
+    "driving_context": {"status": ["comma.driving_context.v1"]},
+    "vehicle_diagnostics": {"status": ["comma.vehicle_diagnostics.v1"]},
+    "vehicle_surroundings": {"status": ["comma.vehicle_surroundings.v1"]},
+    "vehicle_events": {"status": ["comma.vehicle_events.v1"]},
+    "vehicle_parked": {"status": ["comma.vehicle_parked.v1"]},
     "location": {
       "status": [
         "location.get"

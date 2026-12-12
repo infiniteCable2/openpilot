@@ -32,7 +32,7 @@ class TransportTests(unittest.TestCase):
       ctx.load_cert_chain(cert, key)
       keys = identity(root)
       device = hashlib.sha256(keys[1]).hexdigest()
-      params = Parameters(ICOpenClawNode=True, ICOpenClawLocation=True)
+      params = Parameters(ICOpenClawNode=True, ICOpenClawLocation=True, ICOpenClawVehicle=True)
       calls, errors = [], []
 
       def gateway(ws):
@@ -49,13 +49,17 @@ class TransportTests(unittest.TestCase):
           keys[0].public_key().verify(base64.urlsafe_b64decode(connect["device"]["signature"] + "=="), proof.encode())
           ws.send(json.dumps({"type": "res", "id": req["id"], "ok": True, "payload": {
             "type": "hello-ok", "protocol": 4, "auth": {"deviceToken": "issued"}}}))
-          for command, ok in [("location.get", True), ("system.run", False)]:
+          self.assertIn("comma.vehicle_status.v1", connect["commands"])
+          self.assertNotIn("comma.driver_monitoring.v1", connect["commands"])
+          for command, ok in [("location.get", True), ("comma.vehicle_status.v1", True), ("system.run", False)]:
             ws.send(json.dumps({"type": "event", "event": "node.invoke.request", "payload": {
               "id": "test-invoke", "nodeId": device, "command": command}}))
             result = json.loads(ws.recv(timeout=5))
             self.assertEqual(result["method"], "node.invoke.result")
             self.assertIs(result["params"]["ok"], ok)
-            if ok:
+            if command == "comma.vehicle_status.v1":
+              self.assertEqual(json.loads(result["params"]["payloadJSON"]), {"data": {"ignition": True}})
+            elif ok:
               self.assertEqual(json.loads(result["params"]["payloadJSON"]), {"source": "synthetic"})
             if not ok:
               params["ICOpenClawNode"] = False
@@ -73,7 +77,7 @@ class TransportTests(unittest.TestCase):
           save_profile(root, profile)
           with patch.dict(os.environ, {"SSL_CERT_FILE": str(cert), "no_proxy": "127.0.0.1"}), patch.object(
             node, "handle", return_value={"source": "synthetic"}
-          ):
+          ), patch.object(node.vehicle, "snapshot", return_value={"data": {"ignition": True}}):
             for attempt in range(2):
               params["ICOpenClawNode"] = True
               profile = json.loads((root / "pairing.json").read_bytes())

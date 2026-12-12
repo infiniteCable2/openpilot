@@ -2,7 +2,7 @@
   "id": "comma-sensors",
   "name": "Onboard computer sensors",
   "version": "0.1.0",
-  "description": "On-demand GNSS and camera reads from assigned onboard computers.",
+  "description": "Permission-scoped vehicle, GNSS and camera reads from assigned onboard computers.",
   "activation": {
     "onStartup": true
   },
@@ -52,6 +52,15 @@
                 "enum": [
                   "location.get",
                   "camera.list",
+                  "comma.vehicle_status.v1",
+                  "comma.driving_status.v1",
+                  "comma.driver_monitoring.v1",
+                  "comma.vehicle_energy.v1",
+                  "comma.driving_context.v1",
+                  "comma.vehicle_diagnostics.v1",
+                  "comma.vehicle_surroundings.v1",
+                  "comma.vehicle_events.v1",
+                  "comma.vehicle_parked.v1",
                   "comma.camera.snapshot.v1"
                 ]
               }

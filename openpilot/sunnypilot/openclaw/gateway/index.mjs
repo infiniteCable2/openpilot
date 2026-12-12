@@ -1,11 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
+import { vehicleCommands, vehicleResult } from "./vehicle.mjs";
 import { assertDeviceGrant, matchesDeviceBinding, registryFromOpenClawConfig } from "@infinitecable2/openclaw-device-management/policy";
 
 const provider = "comma-sensors";
 const snapshot = "comma.camera.snapshot.v1";
 const cameras = ["road", "wide", "cabin"];
 const operations = {
+  ...Object.fromEntries(Object.entries(vehicleCommands).map(([action, command]) => [action, {command, permission: "read"}])),
   location: { command: "location.get", permission: "read" },
   cameras: { command: "camera.list", permission: "read" },
   snapshot: { command: snapshot, permission: "observe" },
@@ -58,6 +60,7 @@ function grants(api, context, permission) {
 }
 
 async function readResult(action, value, media) {
+  if (Object.hasOwn(vehicleCommands, action)) return json({ok: true, ...vehicleResult(action, value)});
   if (action === "location") {
     const { lat, lon, timestamp, accuracyMeters, source } = value ?? {};
     if (source !== "gnss" || !Number.isFinite(lat) || Math.abs(lat) > 90 ||
@@ -95,11 +98,11 @@ export default {
   register(api) {
     const pending = new AsyncLocalStorage();
     api.registerNodeInvokePolicy({
-      commands: [snapshot],
+      commands: [snapshot, ...Object.values(vehicleCommands)],
       dangerous: true,
       async handle(ctx) {
         const call = pending.getStore();
-        if (!call || call.used || ctx.command !== snapshot || ctx.node?.deviceFamily !== "comma-4" ||
+        if (!call || call.used || ctx.command !== call.command || ctx.node?.deviceFamily !== "comma-4" ||
             ctx.nodeId !== call.nodeId || ctx.idempotencyKey !== call.key || !call.isCurrent()) {
           return { ok: false, code: "NOT_AUTHORIZED", message: "A current private device grant is required." };
         }
@@ -123,7 +126,10 @@ export default {
             name,
             label: capturing ? "Onboard camera" : "Onboard sensors",
             description: capturing ? "Take one current image from an assigned camera on explicit request." :
-              "Read an assigned onboard computer's GNSS fix or list its available cameras.",
+              "Read one authorized onboard status. Missing or stale data is unknown. Parked data is historical. " +
+              "Assistance flags are requests, not actuator confirmation. Driver monitoring is an estimate, not proof of attention or identity. " +
+              "Tracks cannot establish a clear lane. " +
+              "AEB/FCW events are advisory, not proof of a crash. Never initiate contact based on these readings.",
             parameters: { type: "object", additionalProperties: false,
               required: capturing ? ["device", "camera"] : ["device", "action"],
               properties: { device: { type: "string" },
@@ -156,7 +162,9 @@ export default {
                 const call = { nodeId: initial.nodeId, command, params, key, isCurrent, used: false };
                 const result = await pending.run(call, () => api.runtime.nodes.invoke({
                   nodeId: initial.nodeId, command, params, idempotencyKey: key,
-                  sessionKey: context.sessionKey, timeoutMs: 8000, signal,
+                  sessionKey: context.sessionKey, timeoutMs: 8000, signal, assertCurrent: () => {
+                    if (!isCurrent()) throw new Error("Onboard authorization expired");
+                  },
                 }));
                 if (!isCurrent()) return failure("NOT_AUTHORIZED", "Device permission changed during the read.");
                 const reading = await readResult(action, result?.payload, api.runtime.media);

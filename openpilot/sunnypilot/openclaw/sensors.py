@@ -2,8 +2,9 @@
 import base64
 import io
 import math
+from functools import lru_cache
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 
 CAMERAS = {"road": "narrowRoadCameraState", "wide": "wideRoadCameraState", "cabin": "cabinCameraState"}
@@ -22,11 +23,16 @@ def gnss_result(fix, now_ms, oldest_ms):
           math.isfinite(accuracy) and accuracy > 0):
     raise ReadingError("LOCATION_UNAVAILABLE", "No current GNSS fix with a known accuracy")
   return {"lat": lat, "lon": lon, "accuracyMeters": accuracy, "source": "gnss",
-          "timestamp": datetime.fromtimestamp(fix.unixTimestampMillis / 1000, timezone.utc).isoformat()}
+          "timestamp": datetime.fromtimestamp(fix.unixTimestampMillis / 1000, UTC).isoformat()}
+
+
+@lru_cache(maxsize=1)
+def gps_reader():
+  from openpilot.cereal import messaging
+  return messaging.SubMaster(["gpsLocation", "gpsLocationExternal"])
 
 
 def location(args):
-  from openpilot.cereal import messaging
   from openpilot.selfdrive.navigation.helpers import latest_gps_source
 
   if (set(args) - {"desiredAccuracy", "timeoutMs", "maxAgeMs"} or
@@ -37,7 +43,7 @@ def location(args):
     raise ReadingError("INVALID_REQUEST", "Invalid location time limits")
   oldest = time.time_ns() // 1_000_000 - min(age, 10000)
   deadline = time.monotonic() + min(timeout, 3000) / 1000
-  sm = messaging.SubMaster(["gpsLocation", "gpsLocationExternal"])
+  sm = gps_reader()
   while time.monotonic() < deadline:
     sm.update(min(200, max(1, int((deadline - time.monotonic()) * 1000))))
     source = latest_gps_source(sm)

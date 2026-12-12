@@ -3,6 +3,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { registryFromOpenClawConfig } from "@infinitecable2/openclaw-device-management/policy";
 import plugin from "./index.mjs";
+import { vehicleCommands, vehicleResult } from "./vehicle.mjs";
+import { readFileSync } from "node:fs";
 
 function fixture() {
   const snapshot = "comma.camera.snapshot.v1";
@@ -24,6 +26,15 @@ function fixture() {
       async getImageMetadata() { return {width:1, height:1}; },
     }, nodes: { async invoke(req) {
       actions.push(req.command);
+      if (Object.values(vehicleCommands).includes(req.command)) {
+        const response = await policy({ ...req, node: {deviceFamily: "comma-4"}, invokeNode(args) {
+          assert.deepEqual(args.params, {});
+          return {ok:true, payload:{ action:"vehicle_status", timestamp:new Date().toISOString(), onroad:true,
+            ageMs:{pandaStates:10}, unavailable:{}, data:{ignition:true} }};
+        }});
+        finish();
+        return response;
+      }
       if (req.command === snapshot) {
         const response = await policy({ ...req, node: {deviceFamily: "comma-4"}, invokeNode(args) {
           assert.deepEqual(args.params, {deviceId: "road"});
@@ -36,7 +47,11 @@ function fixture() {
       return { payload: req.command === "camera.list" ? {devices:[{id:"road"}]} :
         {lat:12,lon:34,source:"gnss",timestamp:"2000-01-01T00:00:00Z",accuracyMeters:6} };
     } } },
-    registerNodeInvokePolicy(spec) { assert.deepEqual(spec.commands, [snapshot]); assert.equal(spec.dangerous, true); policy=spec.handle; },
+    registerNodeInvokePolicy(spec) {
+      assert.deepEqual(spec.commands, [snapshot, ...Object.values(vehicleCommands)]);
+      assert.equal(spec.dangerous, true);
+      policy=spec.handle;
+    },
     registerTool(spec, {name}) { factories[name]=spec.create; },
   };
   plugin.register(api);
@@ -48,7 +63,7 @@ function fixture() {
 test("displays the managed computer and permits only its granted capabilities across ingresses", async () => {
   const f = fixture();
   const device = registryFromOpenClawConfig(f.config).get("onboard");
-  assert.deepEqual(device.capabilities, ["location","cameras","snapshot"]);
+  assert.deepEqual(device.capabilities, ["location","cameras","snapshot", ...Object.keys(vehicleCommands)]);
   assert.deepEqual(device.tools, {status:"onboard_status", observe:"onboard_snapshot"});
   for (const channel of ["matrix", "echo", "assistant"]) {
     const context=f.context(channel);
@@ -64,6 +79,35 @@ test("displays the managed computer and permits only its granted capabilities ac
     assert.equal(f.factories.onboard_snapshot({...context,isPrivateRequesterProfile:()=>false}),null);
   }
   assert.equal(f.actions.length,9);
+});
+
+test("vehicle status requires an exact binding and a current private grant", async () => {
+  const f = fixture();
+  const context = f.context("matrix");
+  const args = {device:"onboard", action:"vehicle_status"};
+  assert.equal((await f.factories.onboard_status(context).execute("no", args)).details.code, "INVALID_REQUEST");
+  f.binding.commands.push(vehicleCommands.vehicle_status);
+  const read = f.factories.onboard_status(context);
+  assert.equal((await read.execute("ok", args)).details.data.ignition, true);
+  assert.equal((await read.execute("scope", {...args,action:"driving_status"})).details.code, "INVALID_REQUEST");
+  assert.equal((await f.policy({command:vehicleCommands.vehicle_status})).ok, false);
+  f.onResult(() => f.binding.commands.pop());
+  assert.equal((await read.execute("revoked", args)).details.code, "NOT_AUTHORIZED");
+});
+
+test("vehicle schemas reject mixed scopes, fabricated events and unlabeled history", () => {
+  const manifest = JSON.parse(readFileSync(new URL("./openclaw.plugin.json", import.meta.url)));
+  const names = manifest.configSchema.properties.devices.items.properties.commands.items.enum;
+  for (const command of Object.values(vehicleCommands)) assert.ok(names.includes(command));
+  const base = {timestamp:new Date().toISOString(), onroad:false, ageMs:{}, unavailable:{}};
+  for (const [action, data] of [
+    ["vehicle_energy", {lat:12}], ["vehicle_parked", {doorOpen:false}],
+    ["vehicle_events", {observing:true, events:[{name:"crash"}]}],
+    ["vehicle_surroundings", {objects:[{source:"radar", distanceM:10, text:"untrusted"}]}],
+  ]) assert.throws(() => vehicleResult(action, {...base,action,data}));
+  const event = {id:"a".repeat(32), ageMs:100, name:"stockAeb", alreadyActive:false};
+  const data = {events:[event],observing:true};
+  assert.deepEqual(vehicleResult("vehicle_events", {...base,action:"vehicle_events", data}).data, data);
 });
 test("rejects raw camera invocation, stale custody, unexpected device and in-flight grant removal", async () => {
   const f=fixture();

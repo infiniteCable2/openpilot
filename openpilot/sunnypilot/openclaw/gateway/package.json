@@ -6,6 +6,7 @@
   "main": "./index.mjs",
   "files": [
     "index.mjs",
+    "vehicle.mjs",
     "openclaw.plugin.json",
     "device-provider.json"
   ],

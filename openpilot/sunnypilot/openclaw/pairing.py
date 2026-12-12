@@ -29,7 +29,7 @@ def decode_setup(code):
   token = value.get("bootstrapToken")
   if not isinstance(token, str) or not token or len(token) > 2048:
     raise ValueError("Missing bootstrap token")
-  if "expiresAtMs" in value and (type(value["expiresAtMs"]) is not int or value["expiresAtMs"] <= time.time() * 1000):
+  if "expiresAtMs" in value and (type(value["expiresAtMs"]) is not int or value["expiresAtMs"] <= time.time_ns() // 1_000_000):
     raise ValueError("Expired setup code")
   fingerprint = value.get("tlsFingerprint")
   if fingerprint is not None:

@@ -20,7 +20,12 @@ class OpenClawLayout(NavScroller):
     self._pair.set_click_callback(self._pairing_dialog)
     self._toggles = [BigParamControl(tr(label), key) for label, key in (
       ("Enable OpenClaw Node", "ICOpenClawNode"), ("GNSS location", "ICOpenClawLocation"),
-      ("Road cameras", "ICOpenClawCamera"), ("Include cabin camera", "ICOpenClawCabin"))]
+      ("Road cameras", "ICOpenClawCamera"), ("Include cabin camera", "ICOpenClawCabin"),
+      ("Vehicle status", "ICOpenClawVehicle"), ("Last vehicle status while parked", "ICOpenClawParked"),
+      ("Driving assistance", "ICOpenClawDriving"), ("Vehicle energy", "ICOpenClawEnergy"),
+      ("Driver monitoring status", "ICOpenClawDriver"),
+      ("Driving context", "ICOpenClawContext"), ("Vehicle diagnostics", "ICOpenClawDiagnostics"),
+      ("Surroundings", "ICOpenClawSurroundings"), ("Recent AEB and FCW events", "ICOpenClawEvents"))]
     for toggle in self._toggles:
       toggle.set_enabled(lambda: ui_state.is_offroad())
     self._scroller.add_widgets([self._status, self._pair, *self._toggles])

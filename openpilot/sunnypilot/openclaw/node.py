@@ -7,19 +7,32 @@ import ssl
 import time
 import uuid
 
+from openpilot.sunnypilot.openclaw import vehicle
+from openpilot.sunnypilot.openclaw.events import Observations
 from openpilot.sunnypilot.openclaw.pairing import connect_params, identity, private_directory, save_profile
-from openpilot.sunnypilot.openclaw.sensors import ReadingError, handle
+from openpilot.sunnypilot.openclaw.sensors import ReadingError, gps_reader, handle
 
 CAMERA_ENCODER_AVAILABLE = importlib.util.find_spec("PIL") is not None
 MANAGED_SNAPSHOT = "comma.camera.snapshot.v1"
 
 
+def permitted(command, params):
+  if command in vehicle.COMMANDS:
+    return vehicle.allowed(vehicle.COMMANDS[command], params)
+  if command == "location.get":
+    return params.get_bool("ICOpenClawLocation")
+  return command in ("camera.list", "camera.snap", MANAGED_SNAPSHOT) and CAMERA_ENCODER_AVAILABLE and params.get_bool("ICOpenClawCamera")
+
+
 def commands(params):
   if not params.get_bool("ICOpenClawNode"):
     return []
-  result = ["location.get"] if params.get_bool("ICOpenClawLocation") else []
-  if params.get_bool("ICOpenClawCamera") and CAMERA_ENCODER_AVAILABLE:
+  result = ["location.get"] if permitted("location.get", params) else []
+  if not result:
+    gps_reader.cache_clear()
+  if permitted("camera.list", params):
     result.extend(("camera.list", "camera.snap", MANAGED_SNAPSHOT))
+  result.extend(cmd for cmd, name in vehicle.COMMANDS.items() if vehicle.allowed(name, params))
   return result
 
 
@@ -39,21 +52,32 @@ def request(ws, method, params):
   return ident
 
 
-def invoke(payload, node_id, advertised, params):
+def invoke(payload, node_id, advertised, params, observations=None):
   if not isinstance(payload, dict) or payload.get("nodeId") != node_id or not isinstance(payload.get("id"), str):
     raise ValueError("Invalid invocation envelope")
   result = {"id": payload["id"], "nodeId": node_id}
   try:
     command = payload.get("command")
-    if command not in advertised or command not in commands(params):
+    if command not in advertised or not params.get_bool("ICOpenClawNode") or not permitted(command, params):
       raise ReadingError("NOT_ENABLED", "Command is unavailable on this device")
     raw = payload.get("paramsJSON")
     args = {} if raw is None else json.loads(raw)
     if not isinstance(args, dict):
       raise ValueError("Expected parameters")
     local_command = "camera.snap" if command == MANAGED_SNAPSHOT else command
-    value = handle(local_command, args, params)
-    if command not in commands(params):
+    if local_command in vehicle.COMMANDS:
+      if args:
+        raise ReadingError("INVALID_REQUEST", "Vehicle reads accept no parameters")
+      name = vehicle.COMMANDS[local_command]
+      if vehicle.READS[name][1]:
+        value = vehicle.snapshot(name, params, observations)
+      elif observations is not None:
+        value = observations.read(name)
+      else:
+        raise ReadingError("UNAVAILABLE", "Observer is not running")
+    else:
+      value = handle(local_command, args, params)
+    if not params.get_bool("ICOpenClawNode") or not permitted(command, params):
       raise ReadingError("NOT_ENABLED", "Permission changed during read")
     if local_command.startswith("camera.") and not (params.get_bool("ICOpenClawCabin") and params.get_bool("RecordFront")):
       if local_command == "camera.list":
@@ -69,7 +93,7 @@ def invoke(payload, node_id, advertised, params):
     return {**result, "ok": False, "error": {"code": "UNAVAILABLE", "message": "Local sensor read failed"}}
 
 
-def session(params, directory, profile, keys):
+def session(params, directory, profile, keys, observations=None):
   from websocket import create_connection
 
   advertised = commands(params)
@@ -78,8 +102,10 @@ def session(params, directory, profile, keys):
     if ws.getstatus() != 101:
       raise ValueError("Gateway refused upgrade")
     pin = profile.get("tlsFingerprint")
-    if pin and hashlib.sha256(ws.sock.getpeercert(binary_form=True)).hexdigest() != pin:
-      raise ssl.SSLError("TLS fingerprint mismatch")
+    if pin:
+      certificate = ws.sock.getpeercert(binary_form=True) if isinstance(ws.sock, ssl.SSLSocket) else None
+      if not certificate or hashlib.sha256(certificate).hexdigest() != pin:
+        raise ssl.SSLError("TLS fingerprint mismatch")
     frame = recv_json(ws)
     if frame.get("type") != "event" or frame.get("event") != "connect.challenge":
       raise ValueError("Missing gateway challenge")
@@ -101,12 +127,15 @@ def session(params, directory, profile, keys):
     params.put("ICOpenClawStatus", "Connected")
     tick_ms = body.get("policy", {}).get("tickIntervalMs", 30000)
     ws.settimeout(min(120, max(15, 2 * tick_ms / 1000)))
-    while advertised == commands(params) and params.get_bool("ICOpenClawNode"):
+    # Check only the invoked scope at request time. Refresh the full catalog on ticks.
+    while params.get_bool("ICOpenClawNode"):
       frame = recv_json(ws)
+      if frame.get("event") == "tick" and advertised != commands(params):
+        return
       if frame.get("type") == "res" and frame.get("ok") is False:
         raise ReadingError("RESULT_REJECTED", "Gateway rejected a sensor result")
       if frame.get("type") == "event" and frame.get("event") == "node.invoke.request":
-        answer = invoke(frame.get("payload"), config["device"]["id"], advertised, params)
+        answer = invoke(frame.get("payload"), config["device"]["id"], advertised, params, observations)
         request(ws, "node.invoke.result", answer)
 
 
@@ -116,13 +145,23 @@ def main():
   directory = private_directory()
   keys = identity(directory)
   os.nice(10)
+  observations = Observations()
+  worker = observations.start(params)
+  try:
+    serve(params, directory, keys, observations)
+  finally:
+    observations.stop.set()
+    worker.join(timeout=2)
+
+
+def serve(params, directory, keys, observations):
   delay = 2
   while params.get_bool("ICOpenClawNode"):
     started = time.monotonic()
     try:
       profile = json.loads((directory / "pairing.json").read_bytes())
       params.put("ICOpenClawStatus", "Connecting")
-      session(params, directory, profile, keys)
+      session(params, directory, profile, keys, observations)
       delay = 2
       continue
     except FileNotFoundError:
