@@ -18,6 +18,8 @@ class SlowParams:
     return False
 
   def get(self, key, return_default=False):
+    if key == 'ChestnutActive':
+      return None
     assert key == 'LongitudinalPersonality'
     return self.value
 
@@ -37,6 +39,8 @@ class DelayedReadParams(SlowParams):
 
   def get(self, key, return_default=False):
     value = super().get(key, return_default=return_default)
+    if key != 'LongitudinalPersonality':
+      return value
     self.read_started.set()
     assert self.release_read.wait(timeout=3)
     return value
