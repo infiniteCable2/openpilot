@@ -9,6 +9,7 @@ from openpilot.selfdrive.ui.mici.onroad.alert_renderer import AlertRenderer
 from openpilot.selfdrive.ui.mici.onroad.driver_state import DriverStateRenderer
 from openpilot.selfdrive.ui.mici.onroad.egpu_temperature_overlay import EgpuTemperatureOverlay
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
+from openpilot.selfdrive.ui.mici.onroad.voice_button import VoiceButton
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer
@@ -179,6 +180,7 @@ class AugmentedRoadView(CameraView):
 
     # Bookmark icon with swipe gesture
     self._bookmark_icon = BookmarkIcon(bookmark_callback)
+    self._voice_button = VoiceButton()
 
     self._navigation = NavigationPanel()
     self._model_renderer = ModelRenderer()
@@ -220,7 +222,13 @@ class AugmentedRoadView(CameraView):
       self._offroad_label.set_font_size(46)
       self._offroad_sublabel.set_text("to use sunnypilot")
 
+  def _handle_mouse_press(self, mouse_pos: MousePos):
+    self._voice_button.press(mouse_pos)
+    super()._handle_mouse_press(mouse_pos)
+
   def _handle_mouse_release(self, mouse_pos: MousePos):
+    if self._voice_button.release(mouse_pos, not ui_state.started or self._bookmark_icon.interacting()):
+      return
     # Don't trigger click callback if bookmark was triggered
     if not self._bookmark_icon.interacting():
       super()._handle_mouse_release(mouse_pos)
@@ -301,6 +309,7 @@ class AugmentedRoadView(CameraView):
     if show_navigation:
       self._navigation.render(rl.Rectangle(self._content_rect.x + self._content_rect.width, self.rect.y, PANEL_WIDTH, self.rect.height))
 
+    self._voice_button.draw(self._content_rect, alert_to_render is not None or self._bookmark_icon.interacting() or abs(self.rect.x) > 1)
     self._bookmark_icon.render(self.rect)
 
   def _render_offroad_text(self, rect: rl.Rectangle):

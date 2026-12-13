@@ -94,20 +94,31 @@ def identity(directory):
   return key, public
 
 
-def connect_params(profile, nonce, now, keys, commands):
+TALK_SCOPES = ("operator.read", "operator.talk")
+
+
+def connect_params(profile, nonce, now, keys, commands, *, operator=False):
   key, public = keys
   device = hashlib.sha256(public).hexdigest()
-  auth = {field: profile[field] for field in ("bootstrapToken", "deviceToken") if field in profile}
-  if len(auth) != 1 or not isinstance(nonce, str) or not nonce or "|" in nonce:
+  if operator:
+    if commands or not profile.get("operatorToken") or profile["operatorToken"] == profile.get("deviceToken"):
+      raise ValueError("Separate Talk credential required")
+    auth = {"deviceToken": profile["operatorToken"]}
+  else:
+    auth = {field: profile[field] for field in ("bootstrapToken", "deviceToken") if field in profile}
+  if len(auth) != 1 or not isinstance(nonce, str) or not nonce or len(nonce) > 4096 or "|" in nonce:
     raise ValueError("Invalid handshake")
   family = "comma-4"
   token = next(iter(auth.values()))
-  payload = "|".join(("v3", device, "node-host", "node", "node", "", str(now), token, nonce, "linux", family))
+  role, scopes = ("operator", list(TALK_SCOPES)) if operator else ("node", [])
+  if not isinstance(token, str) or not token or any(char in token for char in "|\r\n"):
+    raise ValueError("Invalid credential")
+  payload = "|".join(("v3", device, "node-host", "node", role, ",".join(scopes), str(now), token, nonce, "linux", family))
   def b64(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
-  return {"minProtocol": 4, "maxProtocol": 4, "role": "node", "scopes": [], "auth": auth,
+  return {"minProtocol": 4, "maxProtocol": 4, "role": role, "scopes": scopes, "auth": auth,
           "client": {"id": "node-host", "mode": "node", "version": "0.1.0", "platform": "linux",
                      "displayName": "comma 4", "deviceFamily": family},
-          "commands": commands, "caps": sorted({cmd.split(".")[0] for cmd in commands}),
+          **({} if operator else {"commands": commands, "caps": sorted({cmd.split(".")[0] for cmd in commands})}),
           "device": {"id": device, "publicKey": b64(public), "signedAt": now, "nonce": nonce,
                      "signature": b64(key.sign(payload.encode()))}}

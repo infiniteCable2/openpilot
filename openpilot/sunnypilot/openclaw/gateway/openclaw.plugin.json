@@ -50,8 +50,8 @@
               "minItems": 1,
               "items": {
                 "enum": [
-                  "location.get",
-                  "camera.list",
+                  "comma.location.v1",
+                  "comma.camera.list.v1",
                   "comma.vehicle_status.v1",
                   "comma.driving_status.v1",
                   "comma.driver_monitoring.v1",

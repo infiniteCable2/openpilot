@@ -8,8 +8,8 @@ const snapshot = "comma.camera.snapshot.v1";
 const cameras = ["road", "wide", "cabin"];
 const operations = {
   ...Object.fromEntries(Object.entries(vehicleCommands).map(([action, command]) => [action, {command, permission: "read"}])),
-  location: { command: "location.get", permission: "read" },
-  cameras: { command: "camera.list", permission: "read" },
+  location: { command: "comma.location.v1", permission: "read" },
+  cameras: { command: "comma.camera.list.v1", permission: "read" },
   snapshot: { command: snapshot, permission: "observe" },
 };
 
@@ -98,7 +98,7 @@ export default {
   register(api) {
     const pending = new AsyncLocalStorage();
     api.registerNodeInvokePolicy({
-      commands: [snapshot, ...Object.values(vehicleCommands)],
+      commands: Object.values(operations).map(op => op.command),
       dangerous: true,
       async handle(ctx) {
         const call = pending.getStore();

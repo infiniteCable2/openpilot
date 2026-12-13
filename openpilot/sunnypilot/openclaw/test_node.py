@@ -32,7 +32,7 @@ class NodeTests(unittest.TestCase):
       profile = decode_setup("oc-pair://" + setup_code())
       save_profile(root, profile)
       keys = identity(root)
-      proof = connect_params(profile, "sample", 123, keys, ["location.get"])
+      proof = connect_params(profile, "sample", 123, keys, [node.LOCATION])
       device = hashlib.sha256(keys[1]).hexdigest()
       self.assertEqual(keys[1], identity(root)[1])
       self.assertEqual(proof["device"]["id"], device)
@@ -60,11 +60,11 @@ class NodeTests(unittest.TestCase):
   def test_grants_and_wrong_target(self):
     params = Parameters(ICOpenClawNode=True, ICOpenClawLocation=True)
     advertised = node.commands(params)
-    self.assertEqual(advertised, ["location.get"])
-    msg = {"id": "request", "nodeId": "unit", "command": "location.get"}
+    self.assertEqual(advertised, ["comma.location.v1"])
+    msg = {"id": "request", "nodeId": "unit", "command": node.LOCATION}
     with self.assertRaises(ValueError):
       node.invoke(msg, "different-unit", advertised, params)
-    for command in ("system.run", "camera.snap", "can"):
+    for command in ("system.run", "camera.snap", "camera.list", "location.get", "can"):
       self.assertFalse(node.invoke(msg | {"command": command}, "unit", advertised, params)["ok"])
     def revoke(*_):
       params["ICOpenClawLocation"] = False
@@ -76,7 +76,10 @@ class NodeTests(unittest.TestCase):
 
   def test_camera_sources_and_cabin_permissions(self):
     params = Parameters(ICOpenClawNode=True, ICOpenClawCamera=True, ICOpenClawCabin=True, RecordFront=False)
-    msg = {"id": "r", "nodeId": "unit", "command": "camera.snap"}
+    msg = {"id": "r", "nodeId": "unit", "command": node.MANAGED_SNAPSHOT}
+    self.assertNotIn("camera.snap", node.commands(params))
+    direct = node.invoke(msg | {"command": "camera.snap"}, "unit", ["camera.snap"], params)
+    self.assertEqual(direct["error"]["code"], "NOT_ENABLED")
     from openpilot.sunnypilot.openclaw import sensors
     def fake_camera(key, streams, *_):
       if key not in streams:
@@ -97,7 +100,7 @@ class NodeTests(unittest.TestCase):
   def test_cabin_revocation_during_managed_camera_read(self):
     p = Parameters(ICOpenClawNode=True, ICOpenClawCamera=True, ICOpenClawCabin=True, RecordFront=True)
     announced = node.commands(p)
-    for cmd in (node.MANAGED_SNAPSHOT, "camera.list"):
+    for cmd in (node.MANAGED_SNAPSHOT, node.CAMERAS):
       p["ICOpenClawCabin"] = True
       def read(native, args, params):
         params["ICOpenClawCabin"] = False

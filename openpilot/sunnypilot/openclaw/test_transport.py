@@ -1,4 +1,5 @@
 import base64
+from contextlib import closing
 import hashlib
 import io
 import json
@@ -14,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from openpilot.sunnypilot.openclaw import node, sensors
+from openpilot.sunnypilot.openclaw import node, sensors, voice_session
 from openpilot.sunnypilot.openclaw.pairing import identity, save_profile
 from openpilot.sunnypilot.openclaw.test_node import Parameters
 
@@ -40,6 +41,20 @@ class TransportTests(unittest.TestCase):
           ws.send(json.dumps({"type": "event", "event": "connect.challenge", "payload": {"nonce": "local-test"}}))
           req = json.loads(ws.recv(timeout=5))
           connect = req["params"]
+          if connect["role"] == "operator":
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(connect["auth"], {"deviceToken": "separate-talk"})
+            self.assertEqual(connect["scopes"], ["operator.read", "operator.talk"])
+            self.assertEqual(connect["device"]["id"], device)
+            self.assertNotIn("commands", connect)
+            ws.send(json.dumps({"type": "res", "id": req["id"], "ok": True, "payload": {
+              "type": "hello-ok", "protocol": 4, "auth": {"role": "operator", "scopes": connect["scopes"]}}}))
+            create = json.loads(ws.recv(timeout=5))
+            self.assertEqual(create["method"], "talk.session.create")
+            self.assertEqual(create["params"]["sessionKey"], "agent:steffen:voice:comma4")
+            calls.append("talk")
+            ws.send(json.dumps({"type": "res", "id": create["id"], "ok": False}))
+            return
           expected = {"bootstrapToken": "first"} if not calls else {"deviceToken": "issued"}
           self.assertEqual(connect["auth"], expected)
           self.assertEqual(connect["device"]["id"], device)
@@ -48,10 +63,10 @@ class TransportTests(unittest.TestCase):
           proof = f"v3|{device}|node-host|node|node||{timestamp}|{secret}|local-test|linux|comma-4"
           keys[0].public_key().verify(base64.urlsafe_b64decode(connect["device"]["signature"] + "=="), proof.encode())
           ws.send(json.dumps({"type": "res", "id": req["id"], "ok": True, "payload": {
-            "type": "hello-ok", "protocol": 4, "auth": {"deviceToken": "issued"}}}))
+            "type": "hello-ok", "protocol": 4, "auth": {"deviceToken": "issued", "role": "node", "scopes": []}}}))
           self.assertIn("comma.vehicle_status.v1", connect["commands"])
           self.assertNotIn("comma.driver_monitoring.v1", connect["commands"])
-          for command, ok in [("location.get", True), ("comma.vehicle_status.v1", True), ("system.run", False)]:
+          for command, ok in [("comma.location.v1", True), ("comma.vehicle_status.v1", True), ("system.run", False)]:
             ws.send(json.dumps({"type": "event", "event": "node.invoke.request", "payload": {
               "id": "test-invoke", "nodeId": device, "command": command}}))
             result = json.loads(ws.recv(timeout=5))
@@ -84,8 +99,13 @@ class TransportTests(unittest.TestCase):
               if attempt:
                 self.assertNotIn("bootstrapToken", profile)
               node.session(params, root, profile, keys)
+            from websocket import create_connection
+            with closing(create_connection(profile["url"], timeout=5, sslopt={"context": ssl.create_default_context()})) as ws:
+              talk = voice_session.authenticate(ws, profile | {"operatorToken": "separate-talk"}, keys, None)
+              talk.start()
+              self.assertFalse(json.loads(ws.recv())["ok"])
           self.assertEqual(errors, [])
-          self.assertEqual(len(calls), 2)
+          self.assertEqual(len(calls), 3)
         finally:
           server.shutdown()
           worker.join(5)

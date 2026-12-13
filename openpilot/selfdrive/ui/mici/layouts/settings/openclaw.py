@@ -25,7 +25,8 @@ class OpenClawLayout(NavScroller):
       ("Driving assistance", "ICOpenClawDriving"), ("Vehicle energy", "ICOpenClawEnergy"),
       ("Driver monitoring status", "ICOpenClawDriver"),
       ("Driving context", "ICOpenClawContext"), ("Vehicle diagnostics", "ICOpenClawDiagnostics"),
-      ("Surroundings", "ICOpenClawSurroundings"), ("Recent AEB and FCW events", "ICOpenClawEvents"))]
+      ("Surroundings", "ICOpenClawSurroundings"), ("Recent AEB and FCW events", "ICOpenClawEvents"),
+      ("Voice assistant (requires setup)", "ICOpenClawAssistant"), ("Local wake word", "ICOpenClawWakeWord"))]
     for toggle in self._toggles:
       toggle.set_enabled(lambda: ui_state.is_offroad())
     self._scroller.add_widgets([self._status, self._pair, *self._toggles])

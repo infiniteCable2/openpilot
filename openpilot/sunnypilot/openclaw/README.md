@@ -23,9 +23,32 @@ Live reads report source ages in milliseconds and unavailable topics. Missing, i
 
 ### Gateway configuration
 
-Install the companion next to the existing device-management package. Register the installed companion's absolute directory as `plugins.entries.device-management.config.providers["comma-sensors"]`. In the manager's device list assign the inventory ID, a name, site and room, kind `computer`, provider `comma-sensors`, and the intended agent's grants. For example, `"grants": {"example-agent":["read","observe"]}` permits status and snapshots. Grant just `read` for location and camera availability.
+Install the companion next to a device manager supporting kind `dashcam`. Register it as provider `comma-sensors`. Create a separate inventory device for the onboard computer; use the vehicle as its location, not as the node's inventory ID. Grant `read` only for requested status actions and `observe` separately for snapshots.
 
-In `plugins.entries.comma-sensors.config.devices` configure the same inventory ID, the authenticated paired `nodeId`, the private requester's `profileId`, and the desired `commands` subset of `location.get`, `camera.list`, and `comma.camera.snapshot.v1`. The plugin scopes the device to this profile across channels. Enable the corresponding optional tools for the agent. For snapshots authorize the dedicated `comma.camera.snapshot.v1` in the gateway node command policy and on the paired node. The gateway policy checks the paired device family and a live, single-use invocation from the authorized tool. Other nodes do not need a global `camera.snap` grant for this integration.
+In `plugins.entries.comma-sensors.config.devices` bind the same inventory ID, authenticated `nodeId`, private requester's `profileId` and an explicit `commands` subset from `device-provider.json`. All actions use the gateway's single-use invocation policy. Deploy the companion and node together: `comma.location.v1`, `comma.camera.list.v1` and `comma.camera.snapshot.v1` replace generic remote commands. Do not grant the legacy names.
+
+### Voice bench adapter (not started by the manager)
+
+The sensor connection keeps role `node` and no operator scopes. The independent `voice_session.run_voice` bench entry point takes an explicitly provisioned profile with a **separate** operator token for the same TLS gateway and Ed25519 device. No sensor pairing, wake word, or remote RPC grants Talk access. Only `operator.read` and `operator.talk` are accepted. Gateway-wide read access requires separate approval. The Talk key is a routing hint, not authentication. Bind the authenticated paired device to the private requester on the gateway.
+
+On MICI, assistant and local wake are independent off-by-default choices. A fresh readiness heartbeat in shared memory is required for the button. Tap to start, tap the highlighted microphone to finish input, or tap the square to stop. A local Stop decision interrupts a turn, including buffered audio and playback. The transport uses `talk.session` with PCM16 mono (16 kHz input, 24 kHz output), explicit client input completion and no media tools. The caller must supply a bounded nonblocking speaker with `enqueue(pcm) -> bool`, `idle()` and `clear()` and independent warning priority. No default audio device is opened or mixed with soundd here. Do not start it as a driving service.
+
+The optional helper consumes 50 ms blocks from micd, retaining separate Techo5 frontend histories for Nova (20 ms) and Stop (10 ms, stride 3). Build in an **empty temporary directory** with Go 1.22+, using an existing Techo5 checkout at `4a20e3e812aeb7497439a3495ed37de46a7e0a83`. Set `ECHOD` to that checkout's echod directory, `NODE_SRC` to this openclaw directory. Preserve upstream license notices if distributing a binary.
+
+```sh
+mkdir -p internal/lib/mwwfront
+cp "$ECHOD/internal/lib/mwwfront/mwwfront.go" internal/lib/mwwfront/
+cp "$NODE_SRC/keywords/main.go" .
+cp "$ECHOD/third_party/microwakeword/go.sum" .
+go mod init github.com/HuskerMinion/techo5/echod
+go mod edit -require=github.com/zserge/microwakeword@v0.0.0 -replace=github.com/zserge/microwakeword="$ECHOD/third_party/microwakeword"
+go mod tidy
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o comma-keywords .
+```
+
+The bench runner expects the helper under `keywords/comma-keywords` and a trusted, read-only model directory with `stop.tflite` and optionally `nova.tflite` (V110). The helper requires pinned SHA-256 values before reporting readiness. Neither binary nor model belongs in this repository.
+
+### Tests
 
 For the gateway tests run `node --test index.test.mjs` from the companion directory with its device-management peer installed. The fixture uses the real device registry and synthetic private profiles and sensor results.
 

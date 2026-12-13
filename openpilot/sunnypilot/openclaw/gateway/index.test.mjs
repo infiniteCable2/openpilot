@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 function fixture() {
   const snapshot = "comma.camera.snapshot.v1";
   const binding = { id: "onboard", nodeId: "a".repeat(64), profileId: "example",
-    commands: ["camera.list", "location.get", snapshot] };
+    commands: ["comma.camera.list.v1", "comma.location.v1", snapshot] };
   const managed = { id: binding.id, name: "Onboard computer", siteId: "example-site", room: "Vehicle",
     kind: "computer", provider: plugin.id, grants: { example: ["read", "observe"] } };
   const config = { plugins: { entries: {
@@ -43,12 +43,16 @@ function fixture() {
         finish();
         return response;
       }
+      const response = await policy({ ...req, node: {deviceFamily: "comma-4"}, invokeNode(args) {
+        assert.deepEqual(args.params, {});
+        return {ok:true, payload: req.command === "comma.camera.list.v1" ? {devices:[{id:"road"}]} :
+          {lat:12,lon:34,source:"gnss",timestamp:"2000-01-01T00:00:00Z",accuracyMeters:6} };
+      }});
       finish();
-      return { payload: req.command === "camera.list" ? {devices:[{id:"road"}]} :
-        {lat:12,lon:34,source:"gnss",timestamp:"2000-01-01T00:00:00Z",accuracyMeters:6} };
+      return response;
     } } },
     registerNodeInvokePolicy(spec) {
-      assert.deepEqual(spec.commands, [snapshot, ...Object.values(vehicleCommands)]);
+      assert.deepEqual(new Set(spec.commands), new Set([...binding.commands, ...Object.values(vehicleCommands)]));
       assert.equal(spec.dangerous, true);
       policy=spec.handle;
     },

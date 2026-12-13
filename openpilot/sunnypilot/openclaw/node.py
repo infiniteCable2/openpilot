@@ -14,24 +14,27 @@ from openpilot.sunnypilot.openclaw.sensors import ReadingError, gps_reader, hand
 
 CAMERA_ENCODER_AVAILABLE = importlib.util.find_spec("PIL") is not None
 MANAGED_SNAPSHOT = "comma.camera.snapshot.v1"
+LOCATION = "comma.location.v1"
+CAMERAS = "comma.camera.list.v1"
+SENSORS = {LOCATION: "location.get", CAMERAS: "camera.list", MANAGED_SNAPSHOT: "camera.snap"}
 
 
 def permitted(command, params):
   if command in vehicle.COMMANDS:
     return vehicle.allowed(vehicle.COMMANDS[command], params)
-  if command == "location.get":
+  if command == LOCATION:
     return params.get_bool("ICOpenClawLocation")
-  return command in ("camera.list", "camera.snap", MANAGED_SNAPSHOT) and CAMERA_ENCODER_AVAILABLE and params.get_bool("ICOpenClawCamera")
+  return command in (CAMERAS, MANAGED_SNAPSHOT) and CAMERA_ENCODER_AVAILABLE and params.get_bool("ICOpenClawCamera")
 
 
 def commands(params):
   if not params.get_bool("ICOpenClawNode"):
     return []
-  result = ["location.get"] if permitted("location.get", params) else []
+  result = [LOCATION] if permitted(LOCATION, params) else []
   if not result:
     gps_reader.cache_clear()
-  if permitted("camera.list", params):
-    result.extend(("camera.list", "camera.snap", MANAGED_SNAPSHOT))
+  if permitted(CAMERAS, params):
+    result.extend((CAMERAS, MANAGED_SNAPSHOT))
   result.extend(cmd for cmd, name in vehicle.COMMANDS.items() if vehicle.allowed(name, params))
   return result
 
@@ -64,7 +67,7 @@ def invoke(payload, node_id, advertised, params, observations=None):
     args = {} if raw is None else json.loads(raw)
     if not isinstance(args, dict):
       raise ValueError("Expected parameters")
-    local_command = "camera.snap" if command == MANAGED_SNAPSHOT else command
+    local_command = SENSORS.get(command, command)
     if local_command in vehicle.COMMANDS:
       if args:
         raise ReadingError("INVALID_REQUEST", "Vehicle reads accept no parameters")
@@ -93,19 +96,23 @@ def invoke(payload, node_id, advertised, params, observations=None):
     return {**result, "ok": False, "error": {"code": "UNAVAILABLE", "message": "Local sensor read failed"}}
 
 
+def verify_gateway(ws, profile):
+  if ws.getstatus() != 101:
+    raise ValueError("Gateway refused upgrade")
+  pin = profile.get("tlsFingerprint")
+  if pin:
+    certificate = ws.sock.getpeercert(binary_form=True) if isinstance(ws.sock, ssl.SSLSocket) else None
+    if not certificate or hashlib.sha256(certificate).hexdigest() != pin:
+      raise ssl.SSLError("TLS fingerprint mismatch")
+
+
 def session(params, directory, profile, keys, observations=None):
   from websocket import create_connection
 
   advertised = commands(params)
   with contextlib.closing(create_connection(profile["url"], timeout=15, redirect_limit=0,
                                             sslopt={"context": ssl.create_default_context()})) as ws:
-    if ws.getstatus() != 101:
-      raise ValueError("Gateway refused upgrade")
-    pin = profile.get("tlsFingerprint")
-    if pin:
-      certificate = ws.sock.getpeercert(binary_form=True) if isinstance(ws.sock, ssl.SSLSocket) else None
-      if not certificate or hashlib.sha256(certificate).hexdigest() != pin:
-        raise ssl.SSLError("TLS fingerprint mismatch")
+    verify_gateway(ws, profile)
     frame = recv_json(ws)
     if frame.get("type") != "event" or frame.get("event") != "connect.challenge":
       raise ValueError("Missing gateway challenge")
@@ -117,7 +124,10 @@ def session(params, directory, profile, keys, observations=None):
     body = hello["payload"]
     if body.get("type") != "hello-ok" or body.get("protocol") != 4:
       raise ValueError("Unexpected gateway protocol")
-    token = body.get("auth", {}).get("deviceToken")
+    auth = body.get("auth", {})
+    if auth.get("role") != "node" or auth.get("scopes") != []:
+      raise ReadingError("PAIRING", "Unexpected node permissions")
+    token = auth.get("deviceToken")
     if "bootstrapToken" in profile and not token:
       raise ReadingError("PAIRING", "Gateway did not issue a device credential")
     if isinstance(token, str) and token and token != profile.get("deviceToken"):

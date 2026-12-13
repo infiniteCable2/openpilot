@@ -27,12 +27,12 @@
     "vehicle_parked": {"status": ["comma.vehicle_parked.v1"]},
     "location": {
       "status": [
-        "location.get"
+        "comma.location.v1"
       ]
     },
     "cameras": {
       "status": [
-        "camera.list"
+        "comma.camera.list.v1"
       ]
     },
     "snapshot": {
