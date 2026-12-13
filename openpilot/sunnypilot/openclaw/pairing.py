@@ -5,22 +5,29 @@ import json
 import os
 import re
 import tempfile
-import time
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
 
+def unique_fields(pairs):
+  obj = dict(pairs)
+  if len(obj) != len(pairs):
+    raise ValueError("Duplicate field")
+  return obj
+
+
 def decode_setup(code):
-  code = code.strip().removeprefix("oc-pair://")
-  if not re.fullmatch(r"[A-Za-z0-9_-]{1,8192}", code):
+  if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,8192}", code):
     raise ValueError("Invalid setup code")
-  try:
-    value = json.loads(base64.urlsafe_b64decode(code + "=" * (-len(code) % 4)))
-  except (ValueError, UnicodeError) as error:
-    raise ValueError("Invalid setup code") from error
-  if not isinstance(value, dict) or not isinstance(value.get("url"), str):
-    raise ValueError("Missing gateway address")
+  raw = base64.urlsafe_b64decode(code + "=" * (-len(code) % 4))
+  if base64.urlsafe_b64encode(raw).decode().rstrip("=") != code:
+    raise ValueError("Noncanonical setup code")
+  value = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+  if not isinstance(value, dict) or set(value) != {"url", "bootstrapToken"}:
+    raise ValueError("Unexpected setup fields")
+  if not isinstance(value["url"], str) or re.search(r"[\\\s\x00-\x1f\x7f?#]", value["url"]):
+    raise ValueError("Invalid gateway address")
   url = urlsplit(value["url"])
   if url.scheme != "wss" or not url.hostname or url.username is not None or url.password is not None or url.query or url.fragment:
     raise ValueError("Pairing requires a TLS gateway address")
@@ -29,16 +36,9 @@ def decode_setup(code):
   token = value.get("bootstrapToken")
   if not isinstance(token, str) or not token or len(token) > 2048:
     raise ValueError("Missing bootstrap token")
-  if "expiresAtMs" in value and (type(value["expiresAtMs"]) is not int or value["expiresAtMs"] <= time.time_ns() // 1_000_000):
-    raise ValueError("Expired setup code")
-  fingerprint = value.get("tlsFingerprint")
-  if fingerprint is not None:
-    if not isinstance(fingerprint, str):
-      raise ValueError("Invalid TLS fingerprint")
-    fingerprint = fingerprint.removeprefix("SHA256:").replace(":", "").lower()
-    if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
-      raise ValueError("Invalid TLS fingerprint")
-  return {"url": value["url"], "tlsFingerprint": fingerprint, "bootstrapToken": token}
+  if not re.fullmatch(r"[^\s|\x00-\x1f\x7f]+", token):
+    raise ValueError("Invalid bootstrap credential")
+  return value
 
 
 def private_directory():
@@ -75,6 +75,8 @@ def write_private(path, data):
 
 
 def save_profile(directory, profile, expected=None):
+  if "bootstrapToken" in profile or "operatorToken" in profile or not profile.get("deviceToken"):
+    raise ValueError("Only a durable node credential can be persisted")
   path = directory / "pairing.json"
   with locked(directory):
     if expected is not None and (not path.exists() or json.loads(path.read_bytes()) != expected):

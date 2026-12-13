@@ -1,10 +1,16 @@
 # OpenClaw Node proof of concept
 
-The offroad IC settings page accepts an OpenClaw setup code containing a TLS gateway address and a bootstrap token. Local device approval at the gateway may be required. The panel shows connection status and has independent switches for GNSS, road cameras and the cabin camera. The manager starts the reader while the main switch is enabled on comma hardware. Pairing keys and the post-approval device token are kept in a private directory on the device.
+### Initial pairing (MICI)
 
-The reader requests published GNSS fixes and camera frames on demand. A fix includes horizontal accuracy and its UTC timestamp. Camera IDs are `road`, `wide` and `cabin`. Cabin frames also require the native cabin recording preference. A stopped publisher yields an unavailable result. The reader does not bring up camera or GNSS services itself. Snapshot encoding requires Pillow in the device Python environment. The camera commands are omitted when that dependency is absent.
+With the node disabled and the device offroad, connect both devices to the same Wi-Fi or phone hotspot. In IC settings select **Pair with Element**. Scan the QR in Element or enter the displayed IPv4 address and port there. Compare the eight digits with Element (manual flow: type them into Element). Confirm on both devices only if they match. The digits are never sent. Cancel if the phone is not yours or the codes differ.
 
-The wire contract is native Gateway protocol 4 with an Ed25519 device identity. After device pairing the gateway companion in `gateway/` exposes the assigned computer through the existing device manager. `onboard_status` reads a GNSS fix or lists available cameras. `onboard_snapshot` returns one JPEG to the requesting turn. Each operation takes a managed device ID. Local device switches and the cabin recording preference apply at capture and again when the result is released.
+Each physical activation opens one HTTPS attempt on the private Wi-Fi address for at most 180 seconds. The QR contains only the address, session and SHA-256 certificate pin. The comparison binds the session, certificate, Ed25519 device ID and both nonces. Element requests a device-bound ticket via its verified operator connection only after confirmation. The local listener closes on handoff, cancellation, failure, going onroad or timeout. If delivery is uncertain, check the device before starting a fresh attempt.
+
+**Accepted** means handoff only. **Paired** requires a separate direct WSS connection and a durable node credential. The node checks both the local deadline and the ticket expiry. It never saves or retries a bootstrap token. Its Ed25519 key and durable profile remain in a private device directory. Pairing does not enable the node, assign an agent or grant image, Talk, operator or control access. Enable the node and individual reads separately. Element is not needed for later connections.
+
+The reader requests published GNSS fixes and lists available cameras on demand. A fix includes horizontal accuracy and its UTC timestamp. Camera IDs are `road`, `wide` and `cabin`. The cabin entry also requires the native cabin recording preference. The reader does not bring up camera or GNSS services itself. Camera commands are omitted without Pillow.
+
+The wire contract is native Gateway protocol 4 with an Ed25519 device identity. After device pairing the gateway companion in `gateway/` exposes the assigned computer through the existing device manager. `onboard_status` takes a managed device ID. The node does not advertise the separate snapshot handler, including on reconnect.
 
 ### Vehicle reads
 
@@ -23,7 +29,7 @@ Live reads report source ages in milliseconds and unavailable topics. Missing, i
 
 ### Gateway configuration
 
-Install the companion next to a device manager supporting kind `dashcam`. Register it as provider `comma-sensors`. Create a separate inventory device for the onboard computer; use the vehicle as its location, not as the node's inventory ID. Grant `read` only for requested status actions and `observe` separately for snapshots.
+Install the companion next to a device manager supporting kind `dashcam`. Register it as provider `comma-sensors`. Create a separate inventory device for the onboard computer; use the vehicle as its location, not as the node's inventory ID. Grant `read` only for requested status actions, not `observe`.
 
 In `plugins.entries.comma-sensors.config.devices` bind the same inventory ID, authenticated `nodeId`, private requester's `profileId` and an explicit `commands` subset from `device-provider.json`. All actions use the gateway's single-use invocation policy. Deploy the companion and node together: `comma.location.v1`, `comma.camera.list.v1` and `comma.camera.snapshot.v1` replace generic remote commands. Do not grant the legacy names.
 
@@ -58,4 +64,4 @@ Run the isolated tests from the project root on Linux with Python 3.12, cryptogr
 python -B -m unittest discover -v -s openpilot/sunnypilot/openclaw
 ```
 
-The TLS test uses a loopback gateway fixture, a temporary CA certificate and synthetic sensor data. Hardware acceptance requires checking the actual UI, gateway approval, token reconnect, advertised catalog, time to acquire a fresh GNSS fix, image orientation and resource use while parked. No link to the vehicle bus or motion controls is part of this component.
+The tests use the shared Element comparison vector, a loopback HTTPS client and WSS gateway, temporary test certificates and synthetic sensor data. Hardware acceptance requires checking the actual UI, QR and manual pairing, gateway approval, token reconnect, advertised catalog and resource use while parked. No link to the vehicle bus or motion controls is part of this component.

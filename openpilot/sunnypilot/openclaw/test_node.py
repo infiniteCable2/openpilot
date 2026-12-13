@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from openpilot.sunnypilot.openclaw import node
 from openpilot.sunnypilot.openclaw.pairing import connect_params, decode_setup, identity, save_profile
@@ -29,8 +29,10 @@ class NodeTests(unittest.TestCase):
   def test_setup_and_persisted_device_identity(self):
     with tempfile.TemporaryDirectory() as tmp:
       root = Path(tmp)
-      profile = decode_setup("oc-pair://" + setup_code())
-      save_profile(root, profile)
+      profile = decode_setup(setup_code())
+      with self.assertRaises(ValueError):
+        save_profile(root, profile)
+      self.assertFalse((root / "pairing.json").exists())
       keys = identity(root)
       proof = connect_params(profile, "sample", 123, keys, [node.LOCATION])
       device = hashlib.sha256(keys[1]).hexdigest()
@@ -38,7 +40,7 @@ class NodeTests(unittest.TestCase):
       self.assertEqual(proof["device"]["id"], device)
       signature = base64.urlsafe_b64decode(proof["device"]["signature"] + "==")
       keys[0].public_key().verify(signature, f"v3|{device}|node-host|node|node||123|synthetic|sample|linux|comma-4".encode())
-      save_profile(root, {"deviceToken": "issued"}, expected=profile)
+      save_profile(root, {"deviceToken": "issued"})
       with self.assertRaises(ValueError):
         save_profile(root, profile, expected=profile)
       for name in ("pairing.json", "device.key"):
@@ -49,6 +51,29 @@ class NodeTests(unittest.TestCase):
                  setup_code(expiresAtMs=1), setup_code(tlsFingerprint="short"), "bad!"):
       with self.subTest(code=code), self.assertRaises(ValueError):
         decode_setup(code)
+
+  def test_rejected_handshake_preserves_previous_pairing(self):
+    profile = decode_setup(setup_code())
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      keys = identity(root)
+      save_profile(root, {"deviceToken": "previous"})
+      for change in ({"role": "operator"}, {"scopes": ["operator.read"]}, {"deviceTokens": [{}]}, {"operatorToken": "extra"},
+                     {"deviceToken": None}, {"deviceToken": "synthetic"}, {"expired": True}):
+        with self.subTest(change=change), patch("websocket.create_connection") as connect:
+          ws = connect.return_value
+          ws.getstatus.return_value = 101
+          auth = {"role": "node", "scopes": [], "deviceToken": "new"} | change
+          ws.recv.side_effect = [
+            json.dumps({"type": "event", "event": "connect.challenge", "payload": {"nonce": "challenge"}}),
+            json.dumps({"type": "res", "id": "test", "ok": True, "payload": {"type": "hello-ok", "protocol": 4, "auth": auth}}),
+          ]
+          valid = Mock(side_effect=[True, True, "expired" not in change])
+          with patch.object(node.uuid, "uuid4", return_value="test"), self.assertRaises((ValueError, ReadingError)):
+            node.enroll(root, profile, keys, [], valid)
+          connect.assert_called_once()
+          ws.send.assert_called_once()
+          self.assertEqual(json.loads((root / "pairing.json").read_bytes()), {"deviceToken": "previous"})
 
   def test_precise_fix_and_stale_or_invalid_data(self):
     fix = SimpleNamespace(latitude=1.0, longitude=2.0, horizontalAccuracy=5.5, unixTimestampMillis=100000, hasFix=True)
@@ -78,6 +103,8 @@ class NodeTests(unittest.TestCase):
     params = Parameters(ICOpenClawNode=True, ICOpenClawCamera=True, ICOpenClawCabin=True, RecordFront=False)
     msg = {"id": "r", "nodeId": "unit", "command": node.MANAGED_SNAPSHOT}
     self.assertNotIn("camera.snap", node.commands(params))
+    self.assertNotIn(node.MANAGED_SNAPSHOT, node.commands(params))
+    self.assertFalse(node.invoke(msg, "unit", node.commands(params), params)["ok"])
     direct = node.invoke(msg | {"command": "camera.snap"}, "unit", ["camera.snap"], params)
     self.assertEqual(direct["error"]["code"], "NOT_ENABLED")
     from openpilot.sunnypilot.openclaw import sensors
@@ -90,7 +117,8 @@ class NodeTests(unittest.TestCase):
       patch.object(sensors, "camera", side_effect=fake_camera),
     ):
       def snap(args):
-        return node.invoke(msg | {"paramsJSON": json.dumps(args)}, "unit", node.commands(params), params)
+        # Exercise the separate bench handler without advertising image access on the node.
+        return node.invoke(msg | {"paramsJSON": json.dumps(args)}, "unit", [node.MANAGED_SNAPSHOT], params)
       self.assertTrue(snap({"deviceId": "road", "format": "jpg", "quality": 0.95, "maxWidth": 1600})["ok"])
       self.assertFalse(snap({"facing": "front"})["ok"])
       params["RecordFront"] = True
@@ -99,7 +127,7 @@ class NodeTests(unittest.TestCase):
 
   def test_cabin_revocation_during_managed_camera_read(self):
     p = Parameters(ICOpenClawNode=True, ICOpenClawCamera=True, ICOpenClawCabin=True, RecordFront=True)
-    announced = node.commands(p)
+    announced = [node.CAMERAS, node.MANAGED_SNAPSHOT]
     for cmd in (node.MANAGED_SNAPSHOT, node.CAMERAS):
       p["ICOpenClawCabin"] = True
       def read(native, args, params):

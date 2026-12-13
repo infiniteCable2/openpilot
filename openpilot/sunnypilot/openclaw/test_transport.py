@@ -16,7 +16,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from openpilot.sunnypilot.openclaw import node, sensors, voice_session
-from openpilot.sunnypilot.openclaw.pairing import identity, save_profile
+from openpilot.sunnypilot.openclaw.pairing import identity
+from openpilot.sunnypilot.openclaw.test_enrollment import element_loopback
 from openpilot.sunnypilot.openclaw.test_node import Parameters
 
 
@@ -33,7 +34,7 @@ class TransportTests(unittest.TestCase):
       ctx.load_cert_chain(cert, key)
       keys = identity(root)
       device = hashlib.sha256(keys[1]).hexdigest()
-      params = Parameters(ICOpenClawNode=True, ICOpenClawLocation=True, ICOpenClawVehicle=True)
+      params = Parameters(ICOpenClawNode=True, ICOpenClawLocation=True, ICOpenClawVehicle=True, ICOpenClawCamera=True)
       calls, errors = [], []
 
       def gateway(ws):
@@ -57,6 +58,8 @@ class TransportTests(unittest.TestCase):
             return
           expected = {"bootstrapToken": "first"} if not calls else {"deviceToken": "issued"}
           self.assertEqual(connect["auth"], expected)
+          self.assertEqual((connect["role"], connect["scopes"]), ("node", []))
+          self.assertNotIn(node.MANAGED_SNAPSHOT, connect["commands"])
           self.assertEqual(connect["device"]["id"], device)
           timestamp = connect["device"]["signedAt"]
           secret = next(iter(expected.values()))
@@ -66,7 +69,10 @@ class TransportTests(unittest.TestCase):
             "type": "hello-ok", "protocol": 4, "auth": {"deviceToken": "issued", "role": "node", "scopes": []}}}))
           self.assertIn("comma.vehicle_status.v1", connect["commands"])
           self.assertNotIn("comma.driver_monitoring.v1", connect["commands"])
-          for command, ok in [("comma.location.v1", True), ("comma.vehicle_status.v1", True), ("system.run", False)]:
+          if "bootstrapToken" in expected:
+            calls.append(expected)
+            return
+          for command, ok in [("comma.location.v1", True), ("comma.vehicle_status.v1", True), (node.MANAGED_SNAPSHOT, False), ("system.run", False)]:
             ws.send(json.dumps({"type": "event", "event": "node.invoke.request", "payload": {
               "id": "test-invoke", "nodeId": device, "command": command}}))
             result = json.loads(ws.recv(timeout=5))
@@ -77,7 +83,8 @@ class TransportTests(unittest.TestCase):
             elif ok:
               self.assertEqual(json.loads(result["params"]["payloadJSON"]), {"source": "synthetic"})
             if not ok:
-              params["ICOpenClawNode"] = False
+              if command == "system.run":
+                params["ICOpenClawNode"] = False
             ws.send(json.dumps({"type": "res", "id": result["id"], "ok": True}))
           calls.append(expected)
         except Exception as error:
@@ -87,18 +94,14 @@ class TransportTests(unittest.TestCase):
         worker = threading.Thread(target=server.serve_forever)
         worker.start()
         try:
-          profile = {"url": f"wss://127.0.0.1:{server.socket.getsockname()[1]}", "bootstrapToken": "first",
-                     "tlsFingerprint": hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()}
-          save_profile(root, profile)
+          profile = {"url": f"wss://127.0.0.1:{server.socket.getsockname()[1]}", "bootstrapToken": "first"}
           with patch.dict(os.environ, {"SSL_CERT_FILE": str(cert), "no_proxy": "127.0.0.1"}), patch.object(
             node, "handle", return_value={"source": "synthetic"}
           ), patch.object(node.vehicle, "snapshot", return_value={"data": {"ignition": True}}):
-            for attempt in range(2):
-              params["ICOpenClawNode"] = True
-              profile = json.loads((root / "pairing.json").read_bytes())
-              if attempt:
-                self.assertNotIn("bootstrapToken", profile)
-              node.session(params, root, profile, keys)
+            element_loopback(self, "success", dirname, profile)
+            profile = json.loads((root / "pairing.json").read_bytes())
+            self.assertNotIn("bootstrapToken", profile)
+            node.session(params, root, profile, keys)
             from websocket import create_connection
             with closing(create_connection(profile["url"], timeout=5, sslopt={"context": ssl.create_default_context()})) as ws:
               talk = voice_session.authenticate(ws, profile | {"operatorToken": "separate-talk"}, keys, None)

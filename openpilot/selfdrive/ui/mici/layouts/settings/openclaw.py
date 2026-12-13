@@ -1,9 +1,7 @@
 import time
 
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl
-from openpilot.selfdrive.ui.mici.widgets.dialog import BigInputDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.sunnypilot.openclaw.pairing import decode_setup, private_directory, save_profile
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets.scroller import NavScroller
@@ -15,7 +13,7 @@ class OpenClawLayout(NavScroller):
     self._next_refresh = 0.0
     self._status = BigButton(tr("Node status"))
     self._status.set_enabled(False)
-    self._pair = BigButton(tr("Enter pairing code"))
+    self._pair = BigButton(tr("Pair with Element"))
     self._pair.set_enabled(lambda: ui_state.is_offroad() and not ui_state.params.get_bool("ICOpenClawNode"))
     self._pair.set_click_callback(self._pairing_dialog)
     self._toggles = [BigParamControl(tr(label), key) for label, key in (
@@ -32,16 +30,9 @@ class OpenClawLayout(NavScroller):
     self._scroller.add_widgets([self._status, self._pair, *self._toggles])
 
   def _pairing_dialog(self):
-    def apply(code):
-      if not ui_state.is_offroad() or ui_state.params.get_bool("ICOpenClawNode"):
-        return
-      try:
-        save_profile(private_directory(), decode_setup(code))
-      except (ValueError, OSError):
-        self._pair.set_value(tr("Pairing code could not be saved"))
-      else:
-        self._pair.set_value(tr("Saved"))
-    gui_app.push_widget(BigInputDialog(tr("OpenClaw setup code"), confirm_callback=apply))
+    if ui_state.is_offroad() and not ui_state.params.get_bool("ICOpenClawNode"):
+      from openpilot.selfdrive.ui.mici.layouts.settings.openclaw_pairing import ElementPairing
+      gui_app.push_widget(ElementPairing())
 
   def _update_state(self):
     super()._update_state()
