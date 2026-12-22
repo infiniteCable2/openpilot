@@ -75,6 +75,32 @@ class NodeTests(unittest.TestCase):
           ws.send.assert_called_once()
           self.assertEqual(json.loads((root / "pairing.json").read_bytes()), {"deviceToken": "previous"})
 
+  def test_revoked_node_reconnect_cannot_enroll_or_gain_operator(self):
+    profile = {"url": "wss://gateway.example", "deviceToken": "synthetic"}
+    params = Parameters(ICOpenClawNode=True)
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      keys = identity(root)
+      save_profile(root, profile)
+      for response in ({"ok": False}, {"ok": True, "payload": {"type": "hello-ok", "protocol": 4,
+                                                               "auth": {"role": "node", "scopes": [], "deviceTokens": [{}]}}}):
+        with self.subTest(response=response), patch("websocket.create_connection") as connect, patch.object(node.uuid, "uuid4", return_value="test"):
+          ws = connect.return_value
+          ws.getstatus.return_value = 101
+          ws.recv.side_effect = [
+            json.dumps({"type": "event", "event": "connect.challenge", "payload": {"nonce": "challenge"}}),
+            json.dumps({"type": "res", "id": "test", **response}),
+          ]
+          with self.assertRaises(ReadingError):
+            node.session(params, root, profile, keys)
+          connect.assert_called_once()
+          ws.send.assert_called_once()
+          request = json.loads(ws.send.call_args.args[0])["params"]
+          self.assertEqual((request["role"], request["scopes"], request["commands"]), ("node", [], []))
+          self.assertEqual(request["auth"], {"deviceToken": "synthetic"})
+          self.assertEqual(json.loads((root / "pairing.json").read_bytes()), profile)
+          self.assertNotEqual(params.get("ICOpenClawStatus"), "Connected")
+
   def test_precise_fix_and_stale_or_invalid_data(self):
     fix = SimpleNamespace(latitude=1.0, longitude=2.0, horizontalAccuracy=5.5, unixTimestampMillis=100000, hasFix=True)
     self.assertEqual(gnss_result(fix, 100010, 99999)["accuracyMeters"], 5.5)

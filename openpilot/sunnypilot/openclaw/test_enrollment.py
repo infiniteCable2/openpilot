@@ -94,7 +94,7 @@ class EnrollmentTests(unittest.TestCase):
           a.receive("/pair/start", TOKEN, {"commit": COMMIT})
 
   def test_https_aborted(self):
-    for case in ("cancel", "onroad", "invalid"):
+    for case in ("cancel", "onroad", "invalid", "second_phone"):
       with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
         element_loopback(self, case, tmp, {})
 
@@ -119,6 +119,7 @@ def element_loopback(test: unittest.TestCase, case, tmp, gateway: dict):
 
   with (
     patch.object(local_setup, "wifi_ip", return_value="127.0.0.1"),
+    patch.object(local_setup, "Discovery", autospec=True) as discovery,
     patch.object(local_setup, "private_directory", return_value=Path(tmp)),
     patch.object(x509.CertificateBuilder, "sign", new=capture),
     patch.object(node, "enroll", wraps=node.enroll) as enroll,
@@ -134,11 +135,11 @@ def element_loopback(test: unittest.TestCase, case, tmp, gateway: dict):
       context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
       context.load_verify_locations(cadata=certificates[0])
 
-      def post(path, body, status=200):
+      def post(path, body, status=200, token=TOKEN):
         conn = http.client.HTTPSConnection(address, context=context, timeout=3)
         try:
           conn.request("POST", "/pair/" + path, json.dumps(body) if isinstance(body, dict) else body,
-                       {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json; charset=utf-8"})
+                       {"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=utf-8"})
           response = conn.getresponse()
           test.assertEqual(response.status, status)
           test.assertEqual(response.getheader("Cache-Control"), "no-store")
@@ -151,7 +152,13 @@ def element_loopback(test: unittest.TestCase, case, tmp, gateway: dict):
         wait_for("failed")
         return
       result = post("start", {"commit": COMMIT})
+      discovery.return_value.poll.assert_called_with(int(address.split(":")[1]))
+      discovery.return_value.close.assert_called_once()
       test.assertEqual(sid, result["session"])
+      if case == "second_phone":
+        test.assertEqual(post("start", {"commit": COMMIT}, 400, token="cd" * 32), {})
+        wait_for("failed")
+        return
       session = {"session": sid}
       test.assertEqual(post("reveal", session | {"nonce": CLIENT}), session | {"state": "pending"})
       wait_for("pending")

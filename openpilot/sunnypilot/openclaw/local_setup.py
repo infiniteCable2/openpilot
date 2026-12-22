@@ -1,4 +1,5 @@
 """Short-lived, one-client HTTPS setup on the Comma Wi-Fi address only."""
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 import fcntl
 import ipaddress
@@ -11,6 +12,7 @@ import tempfile
 import threading
 import time
 
+from openpilot.sunnypilot.openclaw.discovery import Discovery
 from openpilot.sunnypilot.openclaw.enrollment import Enrollment
 from openpilot.sunnypilot.openclaw.pairing import identity, private_directory, unique_fields
 
@@ -128,14 +130,17 @@ class Setup:
   def listen(self, ip, keys):
     context, pin = tls_context(ip)
     attempt = Enrollment(keys[1], pin, self.deadline)
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server, closing(Discovery(ip)) as discovery:
       server.bind((ip, 0))
       server.listen(1)
       server.settimeout(0.25)
-      self.address = f"{ip}:{server.getsockname()[1]}"
+      port = server.getsockname()[1]
+      self.address = f"{ip}:{port}"
       self.qr = f"openclaw://pair/{self.address}/{attempt.session}/{pin}"
       self.display = ("waiting", "")
       while self.valid() and wifi_ip() == ip:
+        if attempt.state == "waiting":
+          discovery.poll(port)
         if self.approve.is_set():
           attempt.confirm()
           self.display = (attempt.state, "")
@@ -144,6 +149,7 @@ class Setup:
         except TimeoutError:
           continue
         with client:
+          discovery.close()
           deadline = min(self.deadline, time.monotonic() + 5)
           client.settimeout(max(0.001, deadline - time.monotonic()))
           with context.wrap_socket(client, server_side=True, do_handshake_on_connect=False) as conn:
