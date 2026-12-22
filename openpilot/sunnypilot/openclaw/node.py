@@ -142,7 +142,7 @@ def enroll(directory, profile, keys, advertised, valid):
     _, _, token = handshake(ws, profile, keys, advertised, valid)
     if not valid() or not token or token == profile["bootstrapToken"]:
       raise ValueError("No durable node credential")
-    save_profile(directory, {"url": profile["url"], "deviceToken": token})
+    save_profile(directory, {"url": profile["url"], "deviceToken": token}, valid=valid)
 
 
 def session(params, directory, profile, keys, observations=None):

@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
-from openpilot.sunnypilot.openclaw import local_setup, node
+from openpilot.sunnypilot.openclaw import local_setup, node, pairing
 from openpilot.sunnypilot.openclaw.enrollment import Enrollment, comparison
 from openpilot.sunnypilot.openclaw.test_node import Parameters, setup_code
 
@@ -94,9 +94,56 @@ class EnrollmentTests(unittest.TestCase):
           a.receive("/pair/start", TOKEN, {"commit": COMMIT})
 
   def test_https_aborted(self):
-    for case in ("cancel", "onroad", "invalid", "second_phone"):
+    for case in ("cancel", "onroad", "invalid", "second_phone", "early_approval"):
       with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
         element_loopback(self, case, tmp, {})
+
+  def test_invalidated_during_gateway_reply_or_profile_write(self):
+    for reason in ("cancel", "onroad", "network", "timeout"):
+      for phase in ("reply", "write"):
+        with self.subTest(reason=reason, phase=phase), tempfile.TemporaryDirectory() as tmp:
+          self._assert_invalidated(Path(tmp), reason, phase)
+
+  def _assert_invalidated(self, root, reason, phase):
+    pairing.identity(root)
+    pairing.save_profile(root, {"deviceToken": "previous"})
+
+    def inventory():
+      return {p.name: hashlib.sha256(p.read_bytes()).digest() for p in root.iterdir()}
+
+    previous = inventory()
+    setup = local_setup.Setup(Parameters(), lambda: True)
+    ticket = (pairing.decode_setup(setup_code()), time.time_ns() // 1_000_000 + 30000)
+    with (
+      patch.object(local_setup, "wifi_ip", return_value="127.0.0.1") as wifi,
+      patch.object(local_setup, "private_directory", return_value=root),
+      patch.object(setup, "listen", return_value=ticket),
+      patch("websocket.create_connection") as connect,
+      patch.object(node, "handshake") as handshake,
+      patch.object(pairing.os, "fsync") as sync,
+    ):
+      def invalidate(*_):
+        if reason == "cancel":
+          setup.cancel()
+        elif reason == "onroad":
+          setup.offroad = lambda: False
+        elif reason == "network":
+          wifi.return_value = "127.0.0.2"
+        else:
+          setup.deadline = 0
+        return {}, {}, "replacement"
+
+      if phase == "reply":
+        handshake.side_effect = invalidate
+      else:
+        handshake.return_value = {}, {}, "replacement"
+        sync.side_effect = invalidate
+      setup.run()
+      connect.assert_called_once()
+      handshake.assert_called_once()
+      self.assertEqual(sync.called, phase == "write")
+      self.assertEqual(inventory(), previous)
+      self.assertNotEqual(setup.display[0], "paired")
 
 
 def element_loopback(test: unittest.TestCase, case, tmp, gateway: dict):
@@ -160,7 +207,14 @@ def element_loopback(test: unittest.TestCase, case, tmp, gateway: dict):
         wait_for("failed")
         return
       session = {"session": sid}
+      if case == "early_approval":
+        setup.approve.set()
       test.assertEqual(post("reveal", session | {"nonce": CLIENT}), session | {"state": "pending"})
+      if case == "early_approval":
+        test.assertEqual(post("status", session), session | {"state": "pending"})
+        test.assertEqual(post("cancel", session), session | {"state": "cancelled"})
+        wait_for("cancelled")
+        return
       wait_for("pending")
       test.assertEqual(setup.display[1], comparison(sid, pin, result["deviceId"], CLIENT, result["nonce"]))
       if case == "onroad":

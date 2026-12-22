@@ -57,13 +57,16 @@ def locked(directory):
     yield
 
 
-def write_private(path, data):
+def write_private(path, data, *, valid=None):
   fd, name = tempfile.mkstemp(dir=path.parent)
   try:
     with os.fdopen(fd, "wb") as out:
       out.write(data)
       out.flush()
       os.fsync(out.fileno())
+    # Waiting for the file lock or flush can outlive the physical setup window.
+    if valid is not None and not valid():
+      raise ValueError("Setup expired")
     os.replace(name, path)
     directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -74,14 +77,14 @@ def write_private(path, data):
     Path(name).unlink(missing_ok=True)
 
 
-def save_profile(directory, profile, expected=None):
+def save_profile(directory, profile, expected=None, *, valid=None):
   if "bootstrapToken" in profile or "operatorToken" in profile or not profile.get("deviceToken"):
     raise ValueError("Only a durable node credential can be persisted")
   path = directory / "pairing.json"
   with locked(directory):
     if expected is not None and (not path.exists() or json.loads(path.read_bytes()) != expected):
       raise ValueError("Pairing changed")
-    write_private(path, json.dumps(profile).encode())
+    write_private(path, json.dumps(profile).encode(), valid=valid)
 
 
 def identity(directory):

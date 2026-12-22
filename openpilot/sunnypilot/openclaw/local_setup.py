@@ -165,6 +165,9 @@ class Setup:
               raise
             respond(conn, result)
             self.channel = None
+        if attempt.state == "pending" and self.display[0] != "pending":
+          # Only a tap made after the comparison is visible can approve it.
+          self.approve.clear()
         self.display = (attempt.state, attempt.code)
         if attempt.state == "cancelled":
           return None
