@@ -5,7 +5,7 @@ import select
 import ssl
 import time
 
-from openpilot.sunnypilot.openclaw.node import recv_json, request, verify_gateway
+from openpilot.sunnypilot.openclaw.node import recv_connect_reply, recv_json, request, verify_gateway
 from openpilot.sunnypilot.openclaw.pairing import connect_params
 from openpilot.sunnypilot.openclaw.talk import Talk
 from openpilot.sunnypilot.openclaw.voice import Assistant, Keywords
@@ -18,7 +18,7 @@ def authenticate(ws, profile, keys, speaker):
     raise ValueError("Missing gateway challenge")
   config = connect_params(profile, frame["payload"]["nonce"], time.time_ns() // 1_000_000, keys, [], operator=True)
   code = request(ws, "connect", config)
-  reply = recv_json(ws)
+  reply = recv_connect_reply(ws)
   if reply.get("type") != "res" or reply.get("id") != code or not reply.get("ok"):
     raise ValueError("Talk authorization failed")
   relay = Talk(lambda method, args: request(ws, method, args), speaker)

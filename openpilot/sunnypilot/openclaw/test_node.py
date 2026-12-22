@@ -26,6 +26,23 @@ def setup_code(**changes):
 
 
 class NodeTests(unittest.TestCase):
+  def test_prehello_events_do_not_replace_the_matching_response(self):
+    event = {"type": "event", "event": "voicewake.changed"}
+    challenge = {"type": "event", "event": "connect.challenge", "payload": {"nonce": "challenge"}}
+    hello = {"type": "res", "id": "test", "ok": True, "payload": {
+      "type": "hello-ok", "protocol": 4, "auth": {"role": "node", "scopes": [], "deviceToken": "issued"}}}
+    with tempfile.TemporaryDirectory() as tmp, patch.object(node.uuid, "uuid4", return_value="test"):
+      keys = identity(Path(tmp))
+      for invalid in ([challenge], [event] * 17, [hello | {"id": "other"}], [hello | {"ok": False}],
+                      [{"type": "event"}], [{"type": "req", "method": "node.invoke"}]):
+        with self.subTest(invalid=invalid):
+          ws = Mock()
+          ws.getstatus.return_value = 101
+          ws.recv.side_effect = [json.dumps(frame) for frame in [challenge, *invalid, hello]]
+          with self.assertRaises((ValueError, ReadingError)):
+            node.handshake(ws, decode_setup(setup_code()), keys, [], lambda: True)
+          ws.send.assert_called_once()
+
   def test_setup_and_persisted_device_identity(self):
     with tempfile.TemporaryDirectory() as tmp:
       root = Path(tmp)

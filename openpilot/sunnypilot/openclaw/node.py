@@ -107,6 +107,18 @@ def verify_gateway(ws, profile):
       raise ssl.SSLError("TLS fingerprint mismatch")
 
 
+def recv_connect_reply(ws):
+  """Ignore bounded, unsolicited snapshots until the connect response arrives."""
+  for _ in range(17):
+    frame = recv_json(ws)
+    if frame.get("type") != "event":
+      return frame
+    event = frame.get("event")
+    if not isinstance(event, str) or not event or event == "connect.challenge":
+      raise ValueError("Invalid pre-hello event")
+  raise ValueError("Missing connect response")
+
+
 def handshake(ws, profile, keys, advertised, valid):
   verify_gateway(ws, profile)
   frame = recv_json(ws)
@@ -116,7 +128,7 @@ def handshake(ws, profile, keys, advertised, valid):
     raise ValueError("Enrollment expired")
   config = connect_params(profile, frame["payload"]["nonce"], time.time_ns() // 1_000_000, keys, advertised)
   ident = request(ws, "connect", config)
-  hello = recv_json(ws)
+  hello = recv_connect_reply(ws)
   if hello.get("type") != "res" or hello.get("id") != ident or hello.get("ok") is not True:
     raise ReadingError("PAIRING", "Gateway approval or new pairing required")
   body = hello["payload"]

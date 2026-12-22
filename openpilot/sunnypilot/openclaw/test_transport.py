@@ -42,6 +42,9 @@ class TransportTests(unittest.TestCase):
           ws.send(json.dumps({"type": "event", "event": "connect.challenge", "payload": {"nonce": "local-test"}}))
           req = json.loads(ws.recv(timeout=5))
           connect = req["params"]
+          # A gateway can deliver connection snapshots before hello-ok.
+          for event in ("voicewake.changed", "voicewake.routing.changed"):
+            ws.send(json.dumps({"type": "event", "event": event, "payload": {}}))
           if connect["role"] == "operator":
             self.assertEqual(len(calls), 2)
             self.assertEqual(connect["auth"], {"deviceToken": "separate-talk"})
