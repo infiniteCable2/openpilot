@@ -154,3 +154,42 @@ test("distinguishes an offline computer from local sensor failures and suppresse
     assert.doesNotMatch(JSON.stringify(result), /synthetic private detail/);
   }
 });
+
+test("offers an independently bound dashcam as read-only status without a camera grant", async () => {
+  const manifest = JSON.parse(readFileSync(new URL("./openclaw.plugin.json", import.meta.url), "utf8"));
+  assert.deepEqual(manifest.setup?.personalInventoryKinds, ["dashcam"]);
+  const f = fixture();
+  f.managed.kind = "dashcam";
+  f.managed.grants.example = ["read"];
+  f.binding.commands = [vehicleCommands.vehicle_status];
+  const context = f.context("matrix");
+  const tool = f.factories.onboard_status(context);
+  assert.deepEqual(tool.parameters.properties.action.enum, ["vehicle_status"]);
+  assert.equal(f.factories.onboard_snapshot(context), null);
+  const result = await tool.execute("status", {device:"onboard",action:"vehicle_status"});
+  assert.equal(result.details.data.ignition, true);
+  assert.deepEqual(f.actions, [vehicleCommands.vehicle_status]);
+  f.managed.placementPending = true;
+  assert.equal(f.factories.onboard_status(context), null);
+});
+
+for (const change of ["site", "role", "denied", "allow", "replacement"]) {
+  test("discards a late dashcam status after " + change, async () => {
+    const f = fixture();
+    f.managed.kind = "dashcam";
+    f.managed.grants.example = ["read"];
+    f.binding.commands = [vehicleCommands.vehicle_status];
+    const tool = f.factories.onboard_status(f.context("matrix"));
+    f.onResult(() => {
+      if (change === "site") f.managed.siteId = "other-site";
+      if (change === "role") f.managed.grants.example = ["observe"];
+      if (change === "denied") f.config.plugins.deny = [plugin.id];
+      if (change === "allow") f.config.plugins.allow = [plugin.id];
+      if (change === "replacement") f.binding.nodeId = "b".repeat(64);
+    });
+    const result = await tool.execute("read", {device:"onboard",action:"vehicle_status"});
+    assert.equal(result.details.code, "NOT_AUTHORIZED");
+    assert.equal(result.details.data, undefined);
+    assert.deepEqual(f.actions, [vehicleCommands.vehicle_status]);
+  });
+}

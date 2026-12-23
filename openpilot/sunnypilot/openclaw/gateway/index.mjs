@@ -42,6 +42,9 @@ function unavailableReading(error, action) {
 
 function grants(api, context, permission) {
   const config = api.runtime.config.current();
+  const plugins = config.plugins;
+  if (!plugins || plugins.enabled === false || [provider, "device-management"].some(id =>
+    plugins.deny?.includes(id) || (plugins.allow?.length && !plugins.allow.includes(id)))) return [];
   const registry = registryFromOpenClawConfig(config);
   const entry = config.plugins.entries[provider];
   if (!entry || entry.enabled === false || !Array.isArray(entry.config?.devices)) return [];
@@ -50,13 +53,17 @@ function grants(api, context, permission) {
       new Set(devices.map(x => x.nodeId)).size !== devices.length) {
     throw new Error("Ambiguous onboard device configuration");
   }
-  return devices.filter(binding => {
+  const permitted = [];
+  for (const binding of devices) {
     const device = registry.get(binding.id);
-    if (!device?.grants.get(context.agentId)?.has(permission) ||
-        !matchesDeviceBinding(context, binding)) return false;
+    if (!device?.grants.get(context.agentId)?.has(permission) || device.placementPending ||
+        !matchesDeviceBinding(context, binding)) continue;
     assertDeviceGrant(registry, context.agentId, binding.id, provider, permission);
-    return true;
-  });
+    // Keep the original route even if a live configuration object is edited in place.
+    permitted.push({ id: binding.id, nodeId: binding.nodeId, profileId: binding.profileId,
+      siteId: device.siteId, commands: binding.commands });
+  }
+  return permitted;
 }
 
 async function readResult(action, value, media) {
@@ -153,7 +160,11 @@ export default {
               if (!initial) return failure("NOT_AUTHORIZED", "Device permission is unavailable.");
               const isCurrent = () => {
                 if (signal?.aborted) return false;
-                try { return allowed()?.nodeId === initial.nodeId; } catch { return false; }
+                try {
+                  const current = allowed();
+                  return !!current && current.nodeId === initial.nodeId &&
+                    current.profileId === initial.profileId && current.siteId === initial.siteId;
+                } catch { return false; }
               };
               const params = capturing ? { deviceId: args.camera } : {};
               const key = createHash("sha256").update(JSON.stringify([context.runId, toolCallId, initial.nodeId, command, params])).digest("hex");
