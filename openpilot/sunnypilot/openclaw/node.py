@@ -129,7 +129,12 @@ def handshake(ws, profile, keys, advertised, valid):
   config = connect_params(profile, frame["payload"]["nonce"], time.time_ns() // 1_000_000, keys, advertised)
   ident = request(ws, "connect", config)
   hello = recv_connect_reply(ws)
-  if hello.get("type") != "res" or hello.get("id") != ident or hello.get("ok") is not True:
+  correlated = hello.get("type") == "res" and hello.get("id") == ident
+  if correlated and hello.get("ok") is False:
+    error = hello.get("error")
+    if isinstance(error, dict) and error.get("code") == "UNAVAILABLE":
+      raise ReadingError("UNAVAILABLE", "Gateway temporarily unavailable")
+  if not correlated or hello.get("ok") is not True:
     raise ReadingError("PAIRING", "Gateway approval or new pairing required")
   body = hello["payload"]
   if body.get("type") != "hello-ok" or body.get("protocol") != 4:

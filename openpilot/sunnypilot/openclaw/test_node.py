@@ -26,6 +26,31 @@ def setup_code(**changes):
 
 
 class NodeTests(unittest.TestCase):
+  def test_gateway_startup_is_not_a_pairing_failure(self):
+    profile = {"url": "wss://gateway.example", "deviceToken": "synthetic"}
+    challenge = {"type": "event", "event": "connect.challenge", "payload": {"nonce": "challenge"}}
+    unavailable = {"code": "UNAVAILABLE", "details": {"reason": "startup-sidecars"}, "message": "untrusted"}
+    refusal = {"type": "res", "id": "test", "ok": False, "error": unavailable}
+    with tempfile.TemporaryDirectory() as tmp, patch.object(node.uuid, "uuid4", return_value="test"):
+      root = Path(tmp)
+      keys = identity(root)
+      save_profile(root, profile)
+      for reply, code in ((refusal, "UNAVAILABLE"), (refusal | {"error": {"code": "FORBIDDEN"}}, "PAIRING"),
+                          (refusal | {"id": "other"}, "PAIRING"), (refusal | {"error": None}, "PAIRING")):
+        with self.subTest(reply=reply), patch("websocket.create_connection") as connect:
+          ws = connect.return_value
+          ws.getstatus.return_value = 101
+          ws.recv.side_effect = [json.dumps(challenge), json.dumps(reply)]
+          with self.assertRaises(ReadingError) as failure:
+            node.session(Parameters(ICOpenClawNode=True), root, profile, keys)
+          self.assertEqual(failure.exception.code, code)
+          self.assertNotIn("untrusted", str(failure.exception))
+          if code == "UNAVAILABLE":
+            self.assertEqual(str(failure.exception), "Gateway temporarily unavailable")
+          connect.assert_called_once()
+          ws.send.assert_called_once()
+          self.assertEqual(json.loads((root / "pairing.json").read_bytes()), profile)
+
   def test_prehello_events_do_not_replace_the_matching_response(self):
     event = {"type": "event", "event": "voicewake.changed"}
     challenge = {"type": "event", "event": "connect.challenge", "payload": {"nonce": "challenge"}}
