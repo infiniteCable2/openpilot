@@ -61,7 +61,7 @@ function grants(api, context, permission) {
     assertDeviceGrant(registry, context.agentId, binding.id, provider, permission);
     // Keep the original route even if a live configuration object is edited in place.
     permitted.push({ id: binding.id, nodeId: binding.nodeId, profileId: binding.profileId,
-      siteId: device.siteId, commands: binding.commands });
+      siteId: device.siteId, commands: [...binding.commands] });
   }
   return permitted;
 }
@@ -150,20 +150,17 @@ export default {
                 return failure("INVALID_REQUEST", "Choose a device and one of its listed operations.");
               }
               const { command } = operations[action];
-              const allowed = () => {
-                context.assertInvocationCurrent();
-                return grants(api, context, permission)
-                  .find(binding => binding.id === args.device && binding.commands.includes(command));
-              };
-              let initial;
-              try { initial = allowed(); } catch { /* closed or revoked */ }
+              const initial = bindings.find(binding =>
+                binding.id === args.device && binding.commands.includes(command));
               if (!initial) return failure("NOT_AUTHORIZED", "Device permission is unavailable.");
               const isCurrent = () => {
                 if (signal?.aborted) return false;
                 try {
-                  const current = allowed();
-                  return !!current && current.nodeId === initial.nodeId &&
-                    current.profileId === initial.profileId && current.siteId === initial.siteId;
+                  context.assertInvocationCurrent();
+                  return grants(api, context, permission).some(current =>
+                    current.id === initial.id && current.nodeId === initial.nodeId &&
+                    current.profileId === initial.profileId && current.siteId === initial.siteId &&
+                    current.commands.includes(command));
                 } catch { return false; }
               };
               const params = capturing ? { deviceId: args.camera } : {};

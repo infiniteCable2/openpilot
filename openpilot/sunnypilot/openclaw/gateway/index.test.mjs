@@ -194,3 +194,52 @@ for (const change of ["site", "role", "denied", "allow", "replacement"]) {
     assert.deepEqual(f.actions, [vehicleCommands.vehicle_status]);
   });
 }
+
+for (const change of ["node", "site", "profile", "command", "device"]) {
+  test("a prepared tool cannot read a different binding after changing the " + change, async () => {
+    const f = fixture();
+    f.managed.kind = "dashcam";
+    f.managed.grants.example = ["read"];
+    f.binding.commands = [vehicleCommands.vehicle_status];
+    const context = f.context("matrix");
+    // Both profiles can be valid. Consent still concerns one specific assignment.
+    context.isPrivateRequesterProfile = id => ["example", "second"].includes(id);
+    const input = { device: f.binding.id, action: "vehicle_status" };
+    const addDevice = () => {
+      const second = { ...f.binding, id: "another", nodeId: "b".repeat(64), commands: [vehicleCommands.vehicle_status] };
+      f.config.plugins.entries[plugin.id].config.devices.push(second);
+      f.config.plugins.entries["device-management"].config.devices.push({ ...f.managed, id: second.id });
+    };
+    if (change === "command") {
+      addDevice();
+      f.binding.commands = ["comma.camera.list.v1"];
+    }
+    const prepared = f.factories.onboard_status(context);
+    if (change === "node") f.binding.nodeId = "c".repeat(64);
+    if (change === "site") f.managed.siteId = "another-site";
+    if (change === "profile") f.binding.profileId = "second";
+    if (change === "command") f.binding.commands.push(vehicleCommands.vehicle_status);
+    if (change === "device") {
+      addDevice();
+      input.device = "another";
+    }
+    const old = await prepared.execute("old", input);
+    assert.equal(old.details.code, "NOT_AUTHORIZED");
+    assert.deepEqual(f.actions, []);
+    const fresh = await f.factories.onboard_status(context).execute("new", input);
+    assert.equal(fresh.details.ok, true);
+    assert.deepEqual(f.actions, [vehicleCommands.vehicle_status]);
+  });
+}
+
+test("a room correction keeps the same target, a replacement also blocks a prepared snapshot", async () => {
+  const f = fixture();
+  const context = f.context("matrix");
+  const photo = f.factories.onboard_snapshot(context);
+  const input = { device: f.binding.id, camera: "road" };
+  f.managed.room = "Garage";
+  assert.equal((await photo.execute("same", input)).details.ok, true);
+  f.binding.nodeId = "b".repeat(64);
+  assert.equal((await photo.execute("moved", input)).details.code, "NOT_AUTHORIZED");
+  assert.deepEqual(f.actions, ["comma.camera.snapshot.v1"]);
+});
