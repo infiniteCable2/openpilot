@@ -1,6 +1,6 @@
 {
   "id": "comma-sensors",
-  "setup": { "personalInventoryKinds": ["dashcam"] },
+  "setup": { "personalInventoryKinds": ["dashcam"], "personalInventoryNodeIdentity": true },
   "name": "Onboard computer sensors",
   "version": "0.1.0",
   "description": "Permission-scoped vehicle, GNSS and camera reads from assigned onboard computers.",

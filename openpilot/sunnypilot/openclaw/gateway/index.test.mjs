@@ -158,6 +158,7 @@ test("distinguishes an offline computer from local sensor failures and suppresse
 test("offers an independently bound dashcam as read-only status without a camera grant", async () => {
   const manifest = JSON.parse(readFileSync(new URL("./openclaw.plugin.json", import.meta.url), "utf8"));
   assert.deepEqual(manifest.setup?.personalInventoryKinds, ["dashcam"]);
+  assert.equal(manifest.setup?.personalInventoryNodeIdentity, true);
   const f = fixture();
   f.managed.kind = "dashcam";
   f.managed.grants.example = ["read"];
