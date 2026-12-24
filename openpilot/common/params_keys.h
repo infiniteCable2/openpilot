@@ -167,6 +167,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
 	{"ShowAccelBar", {PERSISTENT, BOOL}},
 	{"ICShowEgpuTemperatures", {PERSISTENT, BOOL}},
 	{"LiveCurvatureParameters", {PERSISTENT | DONT_LOG, BYTES}},
+	{"EnableSteeringObserver", {PERSISTENT, BOOL, "0"}},
+	{"SteeringObserverCache", {PERSISTENT | DONT_LOG, BYTES}},
+	{"SteeringObserverReport", {PERSISTENT | DONT_LOG, BYTES}},
 
     // --- sunnypilot params --- //
     {"ApiCache_DriveStats", {PERSISTENT, JSON}},

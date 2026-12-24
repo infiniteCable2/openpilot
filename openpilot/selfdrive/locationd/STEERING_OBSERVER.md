@@ -1,0 +1,39 @@
+# Steering observer
+
+`steeringd` is an opt-in diagnostic process for the steering-learner branch. It estimates the **remaining tracking error with the existing controller running**. There is no estimate of the command required to cancel that error. The process has no publisher, actuator interface, CAN input, trained vehicle weights or dependency on vendor messages. Existing curvatured, torqued, live parameters, control loops, safety checks and the OpenDBC pin are untouched.
+
+## Entry points
+
+* `steering_learner.py` contains the numerical estimator.
+* `steeringd.py` reads seven generic services, joins command and response times, and writes private diagnostic snapshots. The manager predicate requires a started car and `EnableSteeringObserver` (default off). Live integration requires a native build including the new Params keys. No device activation is part of this experiment.
+* `steering_replay.py` exercises the same input adapter from complete local rlog segments. It requires the fork's Python environment with pycapnp and zstandard. Replay does not access Params. Supply numerically ordered segments from one trip per invocation. Use new output directories.
+
+```sh
+python -m openpilot.selfdrive.locationd.steering_replay --out train trip-a/0/rlog.zst trip-a/1/rlog.zst
+python -m openpilot.selfdrive.locationd.steering_replay --cache train/cache.json --frozen --out test trip-b/0/rlog.zst
+python -m unittest openpilot.selfdrive.locationd.test.test_steering_learner
+```
+
+Use a matching vehicle for both trips. Frozen replay scores previous estimates without fitting. For sequential learning supply the cache without `--frozen`. Reports omit raw identifiers, positions and raw CAN. Keep traces and caches local. The OpenDBC companion branch adds contract checks only and is optional at runtime.
+
+## Interpretation
+
+For a target at time t and a device pose at t + lateralDelay, the label is
+
+```
+v(t)^2 * (controlsState.desiredCurvature(t) - calibrated_yaw_rate(t + delay) / v(t + delay))
+```
+
+Units are m/s². A positive signed label means the observed curvature was numerically smaller. The diagnostic uses the last available sample at or before each timestamp. Motion uses deviceMotion.timestamp, including projection of angular velocity onto the calibrated yaw axis. The other streams use logMonoTime. Lag comes from lateralDelay, including its initial estimate. Unestimated delays are identified in the snapshot. No automatic lag search. The stream excludes stale or invalid inputs, reported driver intervention, inactive or saturated control, faults, indicators, excessive roll, low speed and requests above 1 m/s². History is discarded across interruptions. Conflated live inputs can miss very short events. No vendor override bit or car-specific torque threshold is assumed. The generic signals cannot identify hand contact or every downstream limit.
+
+* **Static.** Only steady samples contribute. A maneuver ends at a direction reversal, prolonged center crossing, gap or interruption. A signed speed/curvature cell receives at most one through-origin slope per such episode. Very small accelerations are excluded. The slope is relative remaining error. Up to 48 episodes per side are kept per cell. Medians give a shared curve. Local deviations are shrunk toward the shared value using support across sessions and both signs, with a penalty for median absolute deviation. The score is a heuristic, not a probability. A locally empty cell may have a pooled prediction with zero local confidence. Interpolation preserves constant proportions. There is no extrapolation outside the center grid.
+* **Dynamic.** A six-feature online ridge regression uses signed target acceleration, its nonlinear magnitude and speed interactions, current target minus modeled curvature, and 200 ms changes in target and model in acceleration units. Coefficients are shared across phases. Separate breakdowns cover center, steady, building, returning, reversing and settling by sign and controller state. Every fourth accepted sample updates discounted sufficient statistics. Every 20 updates the coefficients are refreshed. Scoring precedes each update. The first 100 updates are warm-up. No raw torque enters the regression. Torque and available PID magnitudes are diagnostic only and retain the controller's units.
+* **Baselines.** Compare dynamic_abs_error against zero_abs_error (predict no error) and model_abs_error (assume the current model curvature persists). Compare paired_dynamic_abs_error and paired_static_abs_error only on rows with both predictions. Always inspect counts, sign coverage and the profile of learned vehicle parameters. A small prediction error is not proof of better lane keeping.
+
+## Storage and review
+
+`SteeringObserverReport` and `SteeringObserverCache` are dedicated persistent, DONT_LOG byte parameters containing JSON. The service snapshots approximately every 30 s and at orderly shutdown. The report describes the latest session. The versioned cache holds bounded statistics and completed episodes. It is rejected on corruption or vehicle-key mismatch. A cache key uses the reported identification and geometry only for isolation. Missing or generic VINs reduce isolation. A route hash helps avoid counting a process restart as a separate drive when CurrentRoute is available. If absent, counts refer to process sessions. Deleting these two diagnostic entries resets all observation data.
+
+The replay writes report.json, trace.csv and, unless frozen, cache.json. CSV timestamps refer to response event log time. All numeric columns besides time are in m/s². The report contains signed phase statistics and a grid indexed by curvature then speed. Profile tuples contain initial, minimum, maximum and latest values.
+
+Review on independent trips, vehicles, tire conditions and controller modes before drawing conclusions. Firmware changes, changes in the active controller, or a switch between cars without distinct IDs warrant starting a new cache. This diagnostic does not establish a mechanical steering ratio, friction coefficient, or causal effect of a different controller.
