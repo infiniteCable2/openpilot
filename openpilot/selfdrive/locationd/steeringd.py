@@ -1,14 +1,13 @@
 """Passive steering diagnostics. No publishers, CAN input, actuator output or control parameters."""
 import hashlib
-import json
+import time
 import math
 from collections import deque
 
 from openpilot.selfdrive.locationd.steering_learner import Sample, SteeringLearner
+from openpilot.selfdrive.locationd.steering_observer_store import CACHE, FREEZE, GENERATION, HUD, Recorder, status_params
 
 SERVICES = ("carState", "carControl", "vehicleParameters", "lateralDelay", "extrinsicsCalibration", "controlsState", "deviceMotion")
-CACHE = "SteeringObserverCache"
-REPORT = "SteeringObserverReport"
 
 
 def cache_key(cp):
@@ -166,12 +165,6 @@ class Stream:
                 blocked=self.blocked.copy(), mode=self.mode)
 
 
-def persist(params, key, stream):
-  params.put(REPORT, json.dumps(stream.snapshot(), allow_nan=False, separators=(",", ":")).encode())
-  if stream.learner.samples:
-    params.put(CACHE, stream.learner.dump(key))
-
-
 def main():
   from opendbc.car.structs import car
   from openpilot.cereal import messaging
@@ -179,28 +172,35 @@ def main():
 
   params = Params()
   cp = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
-  key = cache_key(cp)
+  generation = params.get(GENERATION) or ""
+  key = cache_key(cp) + generation
   route = params.get("CurrentRoute")
   session = hashlib.sha256(str(route).encode()).hexdigest() if route else ""
   stream = Stream(SteeringLearner.restore(key, params.get(CACHE), session))
+  stream.learner.frozen = params.get_bool(FREEZE)
+  recorder = Recorder(params, key, generation, status_params() if params.get_bool(HUD) else None)
   sm = messaging.SubMaster(list(SERVICES), poll="carState")
-  run(sm, params, key, stream)
+  run(sm, recorder, stream)
 
 
-def run(sm, params, key, stream):
-  last_save = -math.inf
+def run(sm, recorder, stream):
+  last_save = last_heartbeat = -math.inf
   try:
     while True:
       sm.update()
       for name in sorted((s for s in SERVICES if sm.updated[s]), key=sm.logMonoTime.get):
         t = sm.logMonoTime[name] * 1e-9
         stream.feed(name, t, sm[name], sm.valid[name] and sm.alive[name])
-        if name == "deviceMotion" and t - last_save >= 30.:
-          persist(params, key, stream)
-          last_save = t
+      now = time.monotonic()
+      if now - last_heartbeat >= 1.:
+        recorder.heartbeat(stream.learner)
+        last_heartbeat = now
+      if now - last_save >= 30.:
+        recorder.save(stream)
+        last_save = now
   finally:
     stream.learner.finish()
-    persist(params, key, stream)
+    recorder.save(stream, final=True)
 
 
 if __name__ == "__main__":

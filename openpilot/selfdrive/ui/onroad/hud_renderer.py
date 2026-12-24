@@ -2,6 +2,7 @@ import raylib_nb as rl
 from dataclasses import dataclass
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.onroad.battery_details import BatteryDetails
+from openpilot.selfdrive.ui.steering_observer import SteeringObserverStatus
 from openpilot.selfdrive.ui.onroad.dynamic_steering_learner_graph import DynamicSteeringLearnerGraph
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.ui.lib.application import gui_app, FontWeight
@@ -66,6 +67,7 @@ class HudRenderer(Widget):
     self._font_medium: rl.Font = gui_app.font(FontWeight.MEDIUM)
 
     self._battery_details = BatteryDetails()
+    self._observer_status = SteeringObserverStatus()
     self._dynamic_steering_learner_graph = DynamicSteeringLearnerGraph()
   def _update_state(self) -> None:
     """Update HUD state based on car state and controls state."""
@@ -109,6 +111,7 @@ class HudRenderer(Widget):
     self._draw_current_speed(rect)
 
     self._dynamic_steering_learner_graph.render(rect)
+    self._observer_status.render(rect)
     self._battery_details.render(rect)
   def _draw_set_speed(self, rect: rl.Rectangle) -> None:
     """Draw the MAX speed indicator box."""

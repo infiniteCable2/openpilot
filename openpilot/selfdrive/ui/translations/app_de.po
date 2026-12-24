@@ -1223,3 +1223,231 @@ msgstr "Batterieabschaltung"
 msgid "Shut down on low voltage or an empty energy budget. With this and the offroad timer off, the device may drain the vehicle battery."
 msgstr "Schaltet das Gerät bei Unterspannung oder leerem Energiebudget ab. Sind dieser Schalter und das Offroad-Zeitlimit aus, kann das Gerät die Fahrzeugbatterie entladen."
 
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Frozen"
+msgstr "Fixiert"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Learning"
+msgstr "Lernt"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Waiting"
+msgstr "Wartet"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Reset Steering Observer?"
+msgstr "Steering Observer zurücksetzen?"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Deletes the learned data and all observer reports."
+msgstr "Löscht den Lernstand und alle Berichte des Observers."
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "CurvatureD stays unchanged."
+msgstr "CurvatureD bleibt unverändert."
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Delete observer data"
+msgstr "Observer-Daten löschen"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Trip"
+msgstr "Fahrt"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "No trips yet"
+msgstr "Noch keine Fahrt"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "No report yet"
+msgstr "Noch kein Bericht"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Enable the observer before the next drive."
+msgstr "Aktiviere den Observer vor der nächsten Fahrt."
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Settings"
+msgstr "Einstellungen"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Curves"
+msgstr "Kennlinien"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Dynamics"
+msgstr "Dynamik"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Quality"
+msgstr "Qualität"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Observer"
+msgstr "Observer"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Freeze learning"
+msgstr "Lernstand fixieren"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Live status"
+msgstr "Live-Status"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "ON"
+msgstr "AN"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "OFF"
+msgstr "AUS"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Reset data"
+msgstr "Zurücksetzen"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "No learned data yet. Turn off freeze to start learning."
+msgstr "Noch kein Lernstand. Zum Lernen die Fixierung ausschalten."
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Frozen mode scores predictions without updating the learner."
+msgstr "Bei fixiertem Lernstand werden nur die Prognosen bewertet."
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Observation only. Steering and CurvatureD stay unchanged."
+msgstr "Nur Beobachtung. Lenkung und CurvatureD bleiben unverändert."
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "samples"
+msgstr "Messpunkte"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Settings apply on the next drive."
+msgstr "Einstellungen gelten ab der nächsten Fahrt."
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "No steady maneuvers yet"
+msgstr "Noch keine gleichmäßigen Lenkmanöver"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Local error"
+msgstr "Lokaler Fehler"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "All speeds"
+msgstr "Alle Tempi"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Curvature 1.4 - 2896 x 10^-6/m (log)"
+msgstr "Krümmung 1,4 - 2896 x 10^-6/m (log)"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Forecast MAE (m/s²)"
+msgstr "Prognosefehler (m/s²)"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Points"
+msgstr "Punkte"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Model"
+msgstr "Modell"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Dynamic"
+msgstr "Dynamisch"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Steady"
+msgstr "Konstant"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Building"
+msgstr "Einlenken"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Returning"
+msgstr "Zurücklenken"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Reversal"
+msgstr "Richtungswechsel"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Center"
+msgstr "Mitte"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Settling"
+msgstr "Einschwingen"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Cells with observations"
+msgstr "Zellen mit Messungen"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Multi-trip support"
+msgstr "Mehrere Fahrten"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Accepted"
+msgstr "Gültig"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Excluded"
+msgstr "Ausgelassen"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Roll or geometry"
+msgstr "Neigung oder Geometrie"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Speed range"
+msgstr "Geschwindigkeit"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Steering input"
+msgstr "Lenkeingriff"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Turn signal"
+msgstr "Blinker"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Inactive"
+msgstr "Inaktiv"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Inactive or limited"
+msgstr "Inaktiv oder begrenzt"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Outside range"
+msgstr "Außerhalb des Bereichs"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Missing history"
+msgstr "Zu wenig Verlauf"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Stale data"
+msgstr "Veraltete Daten"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Recovery time"
+msgstr "Wartezeit"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Learning mode"
+msgstr "Lernmodus"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Report"
+msgstr "Bericht"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "OPEN"
+msgstr "ÖFFNEN"

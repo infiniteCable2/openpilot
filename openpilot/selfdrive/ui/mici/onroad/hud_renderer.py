@@ -6,6 +6,7 @@ from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA, glow_highlight_texture
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import SHADOW_ALPHA, SHADOW_OFFSET, SHADOW_SIGMA
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade, lerp_color
+from openpilot.selfdrive.ui.steering_observer import SteeringObserverStatus
 from openpilot.selfdrive.ui.mici.onroad.dynamic_steering_learner_graph import DynamicSteeringLearnerGraphMici
 from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
 from openpilot.selfdrive.ui.mici.onroad.long_accel_bar import LongitudinalAccelBar
@@ -20,7 +21,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 # Constants
 SET_SPEED_NA = 255
 KM_TO_MILE = 0.621371
-CRUISE_DISABLED_CHAR = '–'
+CRUISE_DISABLED_CHAR = 'â€“'
 
 SET_SPEED_PERSISTENCE = 2.5  # seconds
 WHEEL_SIZE = 52
@@ -110,6 +111,7 @@ class HudRenderer(Widget):
 
     self._torque_bar = TorqueBar()
     self._long_accel_bar = LongitudinalAccelBar()
+    self._observer_status = SteeringObserverStatus()
     self._dynamic_steering_learner_graph = DynamicSteeringLearnerGraphMici()
 
     self._txt_wheel: rl.Texture = gui_app.texture('icons_mici/wheel.png', WHEEL_SIZE, WHEEL_SIZE)
@@ -185,6 +187,8 @@ class HudRenderer(Widget):
       self._long_accel_bar.render(rect)
 
     self._dynamic_steering_learner_graph.render(rect)
+    if self._can_draw_top_icons:
+      self._observer_status.render(rect)
     self._torque_bar.render(rect)
 
     if self.is_cruise_set:

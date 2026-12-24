@@ -9,7 +9,8 @@ from opendbc.car.structs import car
 
 from openpilot.cereal import log
 from openpilot.selfdrive.locationd.steering_learner import CENTERS, HISTORY, Sample, SteeringLearner, classify
-from openpilot.selfdrive.locationd.steeringd import CACHE, REPORT, Stream, cache_key, persist, run, yaw_axis
+from openpilot.selfdrive.locationd.steering_observer_store import CACHE, FREEZE, GENERATION, HISTORY as ARCHIVE, REPORT, STATUS, Recorder, read_reports, reset
+from openpilot.selfdrive.locationd.steeringd import Stream, cache_key, run, yaw_axis
 
 
 def sample(t=10., k=.00025):
@@ -136,8 +137,9 @@ class TestStream(unittest.TestCase):
         self.assertEqual("i_abs" in next(iter(report["phases"].values())), mode != "angleState")
         json.dumps(report, allow_nan=False)
         params = Mock()
-        persist(params, "abc", stream)
-        self.assertEqual([c.args[0] for c in params.put.call_args_list], [REPORT, CACHE])
+        params.get.return_value = None
+        Recorder(params, "abc", "", None).save(stream)
+        self.assertEqual([c.args[0] for c in params.put.call_args_list], [ARCHIVE, REPORT, CACHE])
 
   def test_command_is_in_the_past(self):
     msgs = messages()
@@ -211,10 +213,11 @@ class TestStream(unittest.TestCase):
 
     stream = Stream(SteeringLearner())
     params = Mock()
+    params.get.return_value = None
     with self.assertRaises(KeyboardInterrupt):
-      run(FakeSubMaster(messages("torqueState")), params, "key", stream)
+      run(FakeSubMaster(messages("torqueState")), Recorder(params, "key", "", None), stream)
     calls = dict(c.args for c in params.put.call_args_list)
-    self.assertEqual(set(calls), {REPORT, CACHE})
+    self.assertEqual(set(calls), {ARCHIVE, REPORT, CACHE})
     self.assertGreater(json.loads(calls[REPORT])["accepted"], 0)
     self.assertTrue(SteeringLearner.restore("key", calls[CACHE]).cells)
 
@@ -241,3 +244,59 @@ class TestStream(unittest.TestCase):
   def test_yaw_projection(self):
     np.testing.assert_allclose(yaw_axis([0., 0., 1.]), [0., 0., 1.])
     np.testing.assert_allclose(yaw_axis([0., math.pi / 2., 0.]), [1., 0., 0.], atol=1e-8)
+
+
+
+class Store(dict):
+  def put(self, key, value, block=False):
+    self[key] = value
+
+  put_bool = put
+
+  def remove(self, key):
+    self.pop(key, None)
+
+
+class TestObserverStore(unittest.TestCase):
+  def test_archive_and_reset(self):
+    params = Store(EnableCurvatureD=True, LiveCurvatureParameters=b"original")
+    stream = Stream(SteeringLearner())
+    for i in range(8):
+      recorder = Recorder(params, "key", "", None)
+      stream.learner.samples = i + 1
+      recorder.save(stream)
+      recorder.save(stream, final=True)
+    self.assertEqual([r["accepted"] for r in read_reports(params)], [8, 7, 6, 5, 4, 3])
+    self.assertTrue(read_reports(params)[0]["complete"])
+    reset(params)
+    recorder.save(stream, final=True)
+    self.assertTrue(params[GENERATION])
+    self.assertFalse(params[FREEZE])
+    self.assertNotIn(CACHE, params)
+    self.assertEqual(read_reports(params), [])
+    self.assertTrue(params["EnableCurvatureD"])
+    self.assertEqual(params["LiveCurvatureParameters"], b"original")
+
+  def test_invalid_snapshots(self):
+    for raw in (b"{}", b"[]", b"!", b"x"*2_000_001, b'{"version":1,"accepted":NaN}'):
+      self.assertEqual(read_reports(Store({REPORT: raw, ARCHIVE: raw})), [])
+
+  def test_frozen_scoring_and_heartbeat(self):
+    learner = SteeringLearner()
+    episode(learner, .0002, n=600)
+    raw = learner.dump("key")
+    stream = Stream(SteeringLearner.restore("key", raw))
+    stream.learner.frozen = True
+    params, live = Store({CACHE: raw}), Store()
+    recorder = Recorder(params, "key", "", live)
+    drive(stream, messages())
+    recorder.heartbeat(stream.learner)
+    self.assertTrue(json.loads(live[STATUS])[2])
+    recorder.heartbeat(stream.learner)
+    self.assertFalse(json.loads(live[STATUS])[2])
+    recorder.save(stream, final=True)
+    self.assertNotIn(STATUS, live)
+    self.assertEqual(params[CACHE], raw)
+    report = read_reports(params)[0]
+    self.assertTrue(report["frozen"])
+    self.assertIsNotNone(report["last"]["dynamic"])

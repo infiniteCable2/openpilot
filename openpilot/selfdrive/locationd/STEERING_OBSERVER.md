@@ -2,6 +2,17 @@
 
 `steeringd` is an opt-in diagnostic process for the steering-learner branch. It estimates the **remaining tracking error with the existing controller running**. There is no estimate of the command required to cancel that error. The process has no publisher, actuator interface, CAN input, trained vehicle weights or dependency on vendor messages. Existing curvatured, torqued, live parameters, control loops, safety checks and the OpenDBC pin are untouched.
 
+## Using the observer
+
+When parked and offroad, open **Settings → ictoggles → Steering Observer** on the compact display or **Settings → infiniteCable → Steering Observer** on the large display. The menu closes on an onroad transition. All three switches are independent of CurvatureD. The observer never switches another controller off or on.
+
+* **Observer** enables the diagnostic process on the next drive. The default is off.
+* **Freeze learning** scores the saved fit without changing the saved cache. Leave this off for the first collection. With no suitable cache the frozen mode has no trained model to score. Scoring still records diagnostics.
+* **Live status** shows an optional, read-only OBS badge with the accepted sample count. Learning means new samples arrived in the last interval, Waiting means none arrived, and Frozen identifies evaluation mode. The indicator hides on alerts, narrow views or stale heartbeats. It uses shared memory, not a continuous stream of writes to persistent storage.
+* **Reset data** requires a second confirmation. It removes the observer cache, the reports and the frozen setting. It does not change the enable or HUD switches. A generation marker isolates deferred saves from a reset.
+
+Use the trip button to cycle through the last six reports, latest first. Dates are in UTC. The report label records the mode of that drive, while the switches apply to the next drive. Curves shows local residual medians and the pooled reference against absolute curvature on a log scale. Unobserved cells are blank. The static grid spans drive sessions. Dynamics shows prediction counts and mean absolute errors in m/s² per phase for the selected session. Quality shows coverage, cells with support on both sides over multiple sessions, and the most frequent exclusion reasons. Coverage is not a calibration percentage or a steering quality rating. A session can have no accepted samples.
+
 ## Entry points
 
 * `steering_learner.py` contains the numerical estimator.
@@ -32,7 +43,7 @@ Units are m/s². A positive signed label means the observed curvature was numeri
 
 ## Storage and review
 
-`SteeringObserverReport` and `SteeringObserverCache` are dedicated persistent, DONT_LOG byte parameters containing JSON. The service snapshots approximately every 30 s and at orderly shutdown. The report describes the latest session. The versioned cache holds bounded statistics and completed episodes. It is rejected on corruption or vehicle-key mismatch. A cache key uses the reported identification and geometry only for isolation. Missing or generic VINs reduce isolation. A route hash helps avoid counting a process restart as a separate drive when CurrentRoute is available. If absent, counts refer to process sessions. Deleting these two diagnostic entries resets all observation data.
+`SteeringObserverReport` and `SteeringObserverCache` are dedicated persistent, DONT_LOG byte parameters containing JSON. The service snapshots approximately every 30 s and at orderly shutdown. The report describes the latest session. The five prior reports are stored in `SteeringObserverHistory` when the next session is saved. The versioned cache holds bounded statistics and completed episodes. It is rejected on corruption or vehicle-key mismatch. A cache key uses the reported identification and geometry only for isolation. Missing or generic VINs reduce isolation. A route hash helps avoid counting a process restart as a separate drive when CurrentRoute is available. If absent, counts refer to process sessions. Use the offroad reset confirmation to remove the cache and all reports.
 
 The replay writes report.json, trace.csv and, unless frozen, cache.json. CSV timestamps refer to response event log time. All numeric columns besides time are in m/s². The report contains signed phase statistics and a grid indexed by curvature then speed. Profile tuples contain initial, minimum, maximum and latest values.
 

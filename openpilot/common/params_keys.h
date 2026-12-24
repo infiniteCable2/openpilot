@@ -170,6 +170,11 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
 	{"EnableSteeringObserver", {PERSISTENT, BOOL, "0"}},
 	{"SteeringObserverCache", {PERSISTENT | DONT_LOG, BYTES}},
 	{"SteeringObserverReport", {PERSISTENT | DONT_LOG, BYTES}},
+	{"SteeringObserverHistory", {PERSISTENT | DONT_LOG, BYTES}},
+	{"SteeringObserverFrozen", {PERSISTENT, BOOL, "0"}},
+	{"ShowSteeringObserverStatus", {PERSISTENT, BOOL, "0"}},
+	{"SteeringObserverGeneration", {PERSISTENT | DONT_LOG, STRING}},
+	{"SteeringObserverStatus", {CLEAR_ON_MANAGER_START | DONT_LOG, BYTES}},
 
     // --- sunnypilot params --- //
     {"ApiCache_DriveStats", {PERSISTENT, JSON}},

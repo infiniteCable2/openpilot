@@ -1,13 +1,14 @@
 from openpilot.common.params import Params, UnknownKeyName
 from openpilot.system.ui.widgets import Widget
-from openpilot.system.ui.widgets.list_view import toggle_item
+from openpilot.system.ui.widgets.list_view import button_item, toggle_item
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, tr_noop
+from openpilot.selfdrive.ui.steering_observer import open_observer
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 if gui_app.sunnypilot_ui():
-  from openpilot.system.ui.sunnypilot.widgets.list_view import toggle_item_sp as toggle_item
+  from openpilot.system.ui.sunnypilot.widgets.list_view import button_item_sp as button_item, toggle_item_sp as toggle_item
 
 # Description constants
 DESCRIPTIONS = {
@@ -171,7 +172,8 @@ class ICTogglesLayout(Widget):
 
       self._toggles[param] = toggle
 
-    self._scroller = Scroller(list(self._toggles.values()), line_separator=True, spacing=0)
+    observer = button_item("Steering Observer", lambda: tr("OPEN"), callback=open_observer, enabled=ui_state.is_offroad)
+    self._scroller = Scroller([observer, *self._toggles.values()], line_separator=True, spacing=0)
 
     ui_state.add_engaged_transition_callback(self._update_toggles)
     ui_state.add_offroad_transition_callback(self._update_toggles)
