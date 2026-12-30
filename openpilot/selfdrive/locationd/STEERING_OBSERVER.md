@@ -1,6 +1,6 @@
 # Steering observer
 
-`steeringd` is an opt-in diagnostic process for the steering-learner branch. It estimates the **remaining tracking error with the existing controller running**. There is no estimate of the command required to cancel that error. The process has no publisher, actuator interface, CAN input, trained vehicle weights or dependency on vendor messages. Existing curvatured, torqued, live parameters, control loops, safety checks and the OpenDBC pin are untouched.
+`steeringd` is an opt-in diagnostic process for the steering-learner branch. It estimates the **remaining tracking error with the existing controller running**. There is no estimate of the command required to cancel that error. The process has no publisher, actuator interface, CAN input, trained vehicle weights or dependency on vendor messages. The observer leaves curvatured, torqued, live parameters, control loops and safety checks unchanged. OpenDBC is pinned to the matching steering-learner branch commit.
 
 ## Using the observer
 
