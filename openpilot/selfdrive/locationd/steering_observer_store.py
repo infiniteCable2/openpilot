@@ -41,6 +41,8 @@ def number(value):
 def valid_report(report):
   if not isinstance(report, dict) or report.get("version") != 1 or not number(report.get("accepted")):
     return False
+  if not number(report.get("roll_probes", 0)):
+    return False
   cells = report.get("cells")
   if not isinstance(cells, list) or len(cells) != 12:
     return False
@@ -71,7 +73,8 @@ def read_reports(params):
   generation = params.get(GENERATION) or ""
   history = decode(params.get(HISTORY))
   candidates = [decode(params.get(REPORT)), *(history[:KEEP-1] if isinstance(history, list) else [])]
-  return [r for r in candidates if valid_report(r) and r["accepted"] > 0 and r.get("generation", "") == generation]
+  return [r for r in candidates if valid_report(r) and (r["accepted"] > 0 or r.get("roll_probes", 0) > 0)
+          and r.get("generation", "") == generation]
 
 
 def reset(params):
@@ -99,7 +102,7 @@ class Recorder:
       self.live.remove(STATUS)
     if (self.params.get(GENERATION) or "") != self.generation:
       return
-    if not stream.learner.samples:
+    if not stream.learner.samples and not stream.learner.roll_probes:
       return
     if not self.archived:
       reports = read_reports(self.params)
@@ -108,5 +111,5 @@ class Recorder:
     report = stream.snapshot()
     report.update(started=self.started, frozen=stream.learner.frozen, generation=self.generation, complete=final)
     self.params.put(REPORT, encode(report), block=final)
-    if not stream.learner.frozen:
+    if stream.learner.samples and not stream.learner.frozen:
       self.params.put(CACHE, stream.learner.dump(self.key), block=final)

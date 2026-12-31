@@ -493,6 +493,97 @@ class TestQuality(unittest.TestCase):
     self.assertEqual(stream.learner.samples, n)
     self.assertGreater(stream.learner.rejected["yaw"], 0)
 
+  @staticmethod
+  def banked(degrees=4.):
+    msgs = messages()
+    msgs["carStateIC"] = custom.CarStateIC.new_message()
+    msgs["deviceMotion"].accelerationDevice.valid = True
+    msgs["deviceMotion"].orientationNED.x = math.radians(degrees)
+    msgs["vehicleParameters"].roll = math.radians(degrees)
+    return msgs
+
+  def test_banked_curves_score_without_training(self):
+    learner = self.legacy()
+    self.learn(learner, .00025)
+    learner = SteeringLearner.restore("k", learner.dump("k"))
+    before = learner.dump("k")
+    stream = Stream(learner)
+    drive(stream, self.banked(), 0, 300)
+    drive(stream, self.banked(-7.), 300, 600)
+    report = stream.snapshot()
+    self.assertEqual(report["accepted"], 0)
+    self.assertGreater(report["roll_probes"], 0)
+    self.assertEqual(learner.dump("k"), before)
+    self.assertFalse(learner.pending)
+    rows = report["comparison"]["groups"]
+    self.assertNotIn("all", rows)
+    for region in ("mid", "high"):
+      row = rows[f"roll/{region}/quiet/clear/outer"]
+      self.assertGreater(row["predictions"], 0)
+      self.assertAlmostEqual(row["path_mae"], .02)
+      self.assertAlmostEqual(row["path_bias"], .02)
+      self.assertIn("v3_abs_error", row)
+    params = Store()
+    Recorder(params, "k", "", None).save(stream, final=True)
+    self.assertNotIn(CACHE, params)
+    self.assertEqual(read_reports(params)[0]["roll_probes"], report["roll_probes"])
+
+  def test_roll_window_retains_impulse_and_contact(self):
+    stream = Stream(SteeringLearner())
+    msgs = self.banked()
+    drive(stream, msgs, 0, 250)
+    groups = stream.learner.comparison.stats
+    quiet = groups["roll/mid/quiet/clear"]["samples"]
+    self.assertGreater(quiet, 0)
+    msgs["deviceMotion"].angularVelocityDevice.x = .1
+    drive(stream, msgs, 250, 255)
+    msgs["deviceMotion"].angularVelocityDevice.x = 0.
+    drive(stream, msgs, 255, 295)
+    self.assertEqual(groups["roll/mid/quiet/clear"]["samples"], quiet)
+    self.assertGreater(groups["roll/mid/disturbed/clear"]["samples"], 1)
+    msgs["carStateIC"].steeringSlightlyPressed = True
+    drive(stream, msgs, 295, 340)
+    self.assertGreater(groups["roll/mid/quiet/slight"]["samples"], 0)
+    del msgs["carStateIC"]
+    drive(stream, msgs, 340, 420)
+    self.assertGreater(groups["roll/mid/quiet/unknown"]["samples"], 0)
+    self.assertEqual(groups["roll/mid/quiet/clear"]["samples"], quiet)
+
+  def test_probe_quality_and_limits(self):
+    for field, value, label in (("xStd", .03, "incomplete"), ("xStd", math.nan, "incomplete"),
+                                ("x", .02, "boundary"), ("x", .05, "disturbed/clear")):
+      with self.subTest(field=field, value=value):
+        stream = Stream(SteeringLearner())
+        msgs = self.banked()
+        setattr(msgs["deviceMotion"].orientationNED, field, value)
+        drive(stream, msgs, 0, 250)
+        groups = stream.snapshot()["comparison"]["groups"]
+        self.assertIn("roll/mid/" + label, groups)
+        self.assertNotIn("roll/mid/quiet/clear", groups)
+    for angle in (-11., 11., math.nan):
+      stream = Stream(SteeringLearner())
+      drive(stream, self.banked(angle))
+      self.assertEqual(stream.learner.roll_probes, 0)
+      self.assertEqual(stream.learner.samples, 0)
+      self.assertGreater(stream.learner.rejected["roll"], 0)
+
+  def test_roll_transition_separates_history(self):
+    stream = Stream(SteeringLearner())
+    drive(stream, self.banked(1.), 0, 250)
+    n = stream.learner.samples
+    self.assertGreater(n, 0)
+    self.assertIn("roll/low/quiet/clear", stream.learner.comparison.stats)
+    drive(stream, self.banked(), 250, 450)
+    self.assertEqual(stream.learner.samples, n)
+    probes = stream.learner.roll_probes
+    self.assertGreater(probes, 0)
+    drive(stream, self.banked(1.), 450, 490)
+    self.assertEqual(stream.learner.samples, n)
+    drive(stream, self.banked(1.), 490, 650)
+    self.assertGreater(stream.learner.samples, n)
+    self.assertEqual(stream.learner.roll_probes, probes)
+    self.assertEqual(stream.learner.comparison.stats["all"]["samples"], stream.learner.samples)
+
   def test_cache_damage_is_local(self):
     learner = self.legacy()
     state = json.loads(learner.dump("k"))

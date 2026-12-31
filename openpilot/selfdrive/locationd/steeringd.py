@@ -6,7 +6,7 @@ from collections import deque
 
 from openpilot.selfdrive.locationd.steering_learner import Sample, SteeringLearner
 from openpilot.selfdrive.locationd.steering_observer_store import CACHE, FREEZE, GENERATION, HUD, Recorder, status_params
-from openpilot.selfdrive.locationd.steering_quality import Quality
+from openpilot.selfdrive.locationd.steering_quality import PROBE_ROLL, PROBE_STD, ROLL_GAP, ROLL_RATE, ROUGH, TRAIN_ROLL, Quality
 
 SERVICES = ("carState", "carControl", "vehicleParameters", "lateralDelay", "extrinsicsCalibration", "controlsState", "deviceMotion")
 INPUTS = (*SERVICES, "carStateIC")
@@ -41,6 +41,8 @@ class Stream:
     self.axis = None
     self.contacts = deque(maxlen=160)
     self.vertical = deque(maxlen=10)
+    self.roll_window = deque(maxlen=32)
+    self.probe = False
     self.last_pose = -math.inf
     self.ready = -math.inf
     self.mode = None
@@ -50,6 +52,7 @@ class Stream:
       self.learner.finish()
     self.history.clear()
     self.vertical.clear()
+    self.roll_window.clear()
     self.ready = max(self.ready, t + pause)
     self.reason = reason
 
@@ -94,12 +97,16 @@ class Stream:
         self.vp = msg
         if not (msg.valid and msg.sensorValid and msg.steerRatioValid and msg.stiffnessFactorValid and msg.angleOffsetValid):
           self.blocked[name] = "model"
-        elif not abs(msg.roll) <= math.radians(2.):
+        elif not abs(msg.roll) < PROBE_ROLL:
           self.blocked[name] = "roll"
         elif not 0 < msg.steerRatio < math.inf:
           self.blocked[name] = "ratio"
         elif not 0 < msg.stiffnessFactor < math.inf:
           self.blocked[name] = "stiffness"
+        elif self.probe != (abs(msg.roll) > TRAIN_ROLL):
+          # Never align a training command with a response from the probe region.
+          self.interrupt("roll", t)
+          self.probe = abs(msg.roll) > TRAIN_ROLL
       elif name == "lateralDelay":
         self.delay = msg.lateralDelay
         self.delay_status = str(msg.status)
@@ -166,6 +173,33 @@ class Stream:
       last = t
     return None
 
+  def roll_group(self, orientation, start, end, roll, filtered, rate, vertical_std):
+    # Retrospective only. The V2/V3 gate uses vehicleParameters.roll; CurvatureD
+    # uses calibrated roll. Keep disagreement out of the stable comparison.
+    region = "low" if not self.probe else "mid" if abs(filtered) <= math.radians(5.) else "high"
+    window = self.roll_window
+    if window and end - window[-1][0] > .1:
+      window.clear()
+    if (roll is None or not math.isfinite(rate) or vertical_std is None or
+        not 0 <= orientation.xStd < PROBE_STD or not abs(orientation.x) < PROBE_ROLL):
+      window.clear()
+      return f"roll/{region}/incomplete"
+    if (abs(roll) > TRAIN_ROLL) != self.probe:
+      window.clear()
+      return f"roll/{region}/boundary"
+    disturbed = abs(rate) > ROLL_RATE or vertical_std > ROUGH or abs(roll - filtered) > ROLL_GAP
+    window.append((end, roll, disturbed))
+    cutoff = end - .5
+    while len(window) > 1 and window[1][0] <= cutoff:
+      window.popleft()
+    if window[0][0] > cutoff:
+      return f"roll/{region}/warming"
+    angles = [angle for _, angle, _ in window]
+    moving = any(flag for _, _, flag in window) or max(angles) - min(angles) > ROLL_GAP
+    touch = self.contact(min(start, window[0][0]), end)
+    hand = "unknown" if touch is None else "slight" if touch else "clear"
+    return f"roll/{region}/{'disturbed' if moving else 'quiet'}/{hand}"
+
   def quality(self, msg, start, end, sigma, filtered_roll):
     def project(axis, measurement):
       return axis[0] * measurement.x + axis[1] * measurement.y + axis[2] * measurement.z
@@ -189,7 +223,8 @@ class Stream:
         std = math.sqrt(sum((v - mean)**2 for v in self.vertical) / len(self.vertical))
     else:
       self.vertical.clear()
-    return Quality(self.contact(start, end), roll, rate if math.isfinite(rate) else None, std, sigma, filtered_roll)
+    group = self.roll_group(msg.orientationNED, start, end, roll, filtered_roll, rate, std)
+    return Quality(self.contact(start, end), roll, rate if math.isfinite(rate) else None, std, sigma, filtered_roll, group)
 
   def measure(self, t, msg):
     if self.blocked:
@@ -220,7 +255,8 @@ class Stream:
       return self.reject("history")
     if abs(command.delay - self.delay) > .03 or abs(command.desired) * command.speed**2 > 1.:
       return self.reject("envelope")
-    return self.learner.observe(command, past, yaw, response.speed, self.quality(msg, command.t, stamp, sigma, response.roll))
+    quality = self.quality(msg, command.t, stamp, sigma, response.roll)
+    return self.learner.observe(command, past, yaw, response.speed, quality, probe=self.probe)
 
   def snapshot(self):
     return dict(self.learner.report(), delay_status=getattr(self, "delay_status", "missing"),

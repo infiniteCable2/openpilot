@@ -9,6 +9,13 @@ import numpy as np
 NEAR = 64e-6
 MIN_UPDATES = 20
 DIM = 4
+TRAIN_ROLL = math.radians(2.)
+# Mirror paramsd's observation envelope, not a new training threshold.
+PROBE_ROLL = math.radians(10.)
+PROBE_STD = math.radians(1.5)
+ROLL_GAP = math.radians(.5)
+ROLL_RATE = math.radians(3.)
+ROUGH = .5
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,6 +26,7 @@ class Quality:
   vertical_std: float | None = None
   yaw_std: float | None = None
   filtered_roll: float | None = None
+  roll_group: str | None = None
 
 
 class ResidualFit:
@@ -80,9 +88,7 @@ class Comparison:
       n, total, low, high, first, _ = self.motion.get(name, (0, 0., value, value, value, value))
       self.motion[name] = (n + 1, total + value, min(low, value), max(high, value), first, value)
 
-  def observe(self, now, past, phase, x, residual, online, quality, frozen):
-    # Motion at response is a label for retrospective grouping, never a predictor.
-    q = quality
+  def training_groups(self, now, past, phase, q, band):
     gap = q.roll - q.filtered_roll if q.roll is not None and q.filtered_roll is not None else None
     self.track("roll_gap_abs", abs(gap) if gap is not None else None)
     self.track("calibrated_roll", q.roll)
@@ -93,8 +99,6 @@ class Comparison:
       self.track("offset_average_deg", now.average)
       self.track("offset_short_deg", now.offset - now.average)
 
-    band = "near" if abs(now.desired) < NEAR else "outer"
-    fit = self.fits[band]
     touch = "unknown" if q.touch is None else "slight" if q.touch else "clear"
     groups = ["all", band, touch, phase, "positive" if now.desired >= 0 else "negative"]
     if phase == "building" and abs(past.desired) < 16e-6:
@@ -104,11 +108,11 @@ class Comparison:
     else:
       # Provisional diagnostic boundaries. Keep individual flags as well as their union.
       flags = []
-      if abs(gap) > math.radians(.5):
+      if abs(gap) > ROLL_GAP:
         flags.append("roll_gap")
-      if abs(q.rate) > math.radians(3):
+      if abs(q.rate) > ROLL_RATE:
         flags.append("rolling")
-      if q.vertical_std > .5:
+      if q.vertical_std > ROUGH:
         flags.append("rough")
       # Sensor uncertainty has a device-specific floor. Stratify within V2's
       # validated envelope instead of treating a fixed floor as rough motion.
@@ -122,6 +126,16 @@ class Comparison:
     eligible = touch == "clear" and motion == "quiet" and stable_band
     if eligible:
       groups.append("eligible")
+    return groups, eligible
+
+  def observe(self, now, past, phase, x, residual, online, quality, frozen, *, probe=False):
+    # Motion at response is a label for retrospective grouping, never a predictor.
+    band = "near" if abs(now.desired) < NEAR else "outer"
+    fit = self.fits[band]
+    groups, eligible = ([], False) if probe else self.training_groups(now, past, phase, quality, band)
+    if quality.roll_group is not None:
+      groups.append(quality.roll_group)
+      groups.append(f"{quality.roll_group}/{band}")
     reference = prediction = None
     if online is not None and self.reference is not None:
       reference = float(self.reference @ x)
@@ -134,6 +148,9 @@ class Comparison:
     for group in groups:
       row = self.stats[group]
       row["samples"] += 1
+      if group.startswith("roll/"):
+        row["path_abs_sum"] += abs(residual)
+        row["path_signed_sum"] += residual
       if reference is not None:
         row["baseline"] += 1
         row["online_error"] += abs(online - residual)
@@ -150,6 +167,9 @@ class Comparison:
     rows = {}
     for group, stats in self.stats.items():
       row = dict(stats)
+      if group.startswith("roll/"):
+        row["path_mae"] = row.pop("path_abs_sum") / row["samples"]
+        row["path_bias"] = row.pop("path_signed_sum") / row["samples"]
       for key in row:
         if key.endswith("_error"):
           row[key] /= stats["predictions" if key.endswith("_abs_error") else "baseline"]

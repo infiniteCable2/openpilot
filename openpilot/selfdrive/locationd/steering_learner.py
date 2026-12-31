@@ -103,6 +103,7 @@ class SteeringLearner:
     self.direction = 0
     self.quiet_since = None
     self.samples = 0
+    self.roll_probes = 0
     self.rejected = Counter()
     self.phases = defaultdict(Counter)
     self.departures = defaultdict(Counter)
@@ -198,12 +199,27 @@ class SteeringLearner:
   def _solve(self):
     self.beta = np.linalg.solve(self.gram + 0.25 * np.eye(FEATURES), self.rhs)
 
-  def observe(self, now: Sample, past: Sample, yaw: float, measured_speed: float, quality: Quality = UNKNOWN):
+  def observe(self, now: Sample, past: Sample, yaw: float, measured_speed: float, quality: Quality = UNKNOWN, *, probe=False):
     """Score the old estimate first. Only the response label may depend on the future."""
+    phase = classify(now, past)
+    v2 = now.speed ** 2
+    target = now.desired * v2
+    residual = (now.desired - yaw / measured_speed) * v2
+    # Sign-symmetric online ridge regression, independent of the static estimate.
+    # No torque magnitudes here: native units differ across platforms.
+    x = np.array([target, target * abs(target), target * (now.speed - 20.) / 20.,
+                  target - now.model * v2, (now.desired - past.desired) * v2, (now.model - past.model) * v2])
+    prediction = float(self.beta @ x) if self.count >= 100 else None
+    fixed, shadow = self.comparison.observe(now, past, phase, x, residual, prediction, quality, self.frozen, probe=probe)
+    if probe:
+      # Never advance the training cadence, maneuver state, cache or legacy scores.
+      self.roll_probes += 1
+      self.rejected["roll"] += 1
+      return None
+
     if self.end is not None and (now.t - self.end > 0.15 or now.t <= self.end):
       self.finish()
     side = 1 if now.desired >= 0 else -1
-    phase = classify(now, past)
     if phase == "center":
       if self.quiet_since is None:
         self.quiet_since = now.t
@@ -216,18 +232,9 @@ class SteeringLearner:
       self.quiet_since = None
     self.end = now.t
 
-    v2 = now.speed ** 2
-    target = now.desired * v2
-    residual = (now.desired - yaw / measured_speed) * v2
     relative = self.relative_error(now.speed, now.desired)
     static = relative * target if relative is not None else None
-    # Sign-symmetric online ridge regression, independent of the static estimate.
-    # No torque magnitudes here: native units differ across platforms.
-    x = np.array([target, target * abs(target), target * (now.speed - 20.) / 20.,
-                  target - now.model * v2, (now.desired - past.desired) * v2, (now.model - past.model) * v2])
-    prediction = float(self.beta @ x) if self.count >= 100 else None
     self.last = {"phase": phase, "target": target, "residual": residual, "static": static, "dynamic": prediction, "model_error": float(x[3])}
-    fixed, shadow = self.comparison.observe(now, past, phase, x, residual, prediction, quality, self.frozen)
     self.last.update(reference=fixed, v3=shadow)
     phase_key = (now.mode, phase, side)
     stats = self.phases[phase_key]
@@ -289,7 +296,7 @@ class SteeringLearner:
 
     return {
       "version": VERSION, "evaluation_version": 3, "trip": self.trip, "accepted": self.samples, "rejected": dict(self.rejected),
-      "comparison": self.comparison.report(),
+      "comparison": self.comparison.report(), "roll_probes": self.roll_probes,
       "phases": by_phase(self.phases), "from_center": by_phase(self.departures), "maneuvers": by_phase(self.maneuvers),
       "delay_ms": {str(ms): means(stats) for ms, stats in self.delay_bins.items()},
       "updates_this_trip": self.count - self.initial_count, "same_training_session": self.same_session,
