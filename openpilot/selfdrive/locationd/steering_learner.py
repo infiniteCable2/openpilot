@@ -11,6 +11,7 @@ from statistics import median
 
 import numpy as np
 
+from openpilot.selfdrive.locationd.steering_model import SteeringCurve
 from openpilot.selfdrive.locationd.steering_quality import Comparison, Quality
 
 
@@ -120,6 +121,7 @@ class SteeringLearner:
     self.count = 0
     self.beta = np.zeros(FEATURES)
     self.comparison = Comparison()
+    self.steering_curve = SteeringCurve()
     self.last = None
     self._curve = [None] * len(CENTERS)
     self._dirty = set(range(len(CENTERS)))
@@ -312,6 +314,8 @@ class SteeringLearner:
       "gram": self.gram.tolist(), "rhs": self.rhs.tolist(),
       "comparison": self.comparison.dump(),
     }
+    if self.steering_curve.updates:
+      state["steering_model"] = self.steering_curve.dump()
     return json.dumps(state, allow_nan=False, separators=(",", ":")).encode()
 
   @classmethod
@@ -362,6 +366,10 @@ class SteeringLearner:
         result.comparison = Comparison()
         result.comparison.anchor(result.beta, count)
         result.rejected["comparison_reset"] += 1
+      try:
+        result.steering_curve = SteeringCurve.restore(obj.get("steering_model"))
+      except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
+        result.rejected["steering_model_reset"] += 1
       return result
     except (ValueError, KeyError, TypeError, RecursionError, OverflowError, np.linalg.LinAlgError):
       result = cls()

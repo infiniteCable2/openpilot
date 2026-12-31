@@ -5,6 +5,7 @@ import math
 from collections import deque
 
 from openpilot.selfdrive.locationd.steering_learner import Sample, SteeringLearner
+from openpilot.selfdrive.locationd.steering_model import SteeringModelObserver
 from openpilot.selfdrive.locationd.steering_observer_store import CACHE, FREEZE, GENERATION, HUD, Recorder, status_params
 from openpilot.selfdrive.locationd.steering_quality import PROBE_ROLL, PROBE_STD, ROLL_GAP, ROLL_RATE, ROUGH, TRAIN_ROLL, Quality
 
@@ -32,8 +33,14 @@ def yaw_axis(rpy):
 
 
 class Stream:
-  def __init__(self, learner):
+  def __init__(self, learner, cp=None):
     self.learner = learner
+    self.model = None
+    # Older logs used absolute rather than mass-normalized cornering stiffness.
+    # Skip only V4 if the geometry is missing or clearly in the wrong units.
+    if cp is not None and (1 < cp.wheelbase < 10 and 0 < cp.centerToFront < cp.wheelbase
+                           and 0 < cp.tireStiffnessFrontPerMass < 1000 and 0 < cp.tireStiffnessRearPerMass < 1000):
+      self.model = SteeringModelObserver(cp, learner.steering_curve)
     self.history = deque(maxlen=400)
     self.reason = "startup"
     self.stamps = {}
@@ -72,11 +79,17 @@ class Stream:
     previous = self.stamps.get(name)
     if previous is not None and t <= previous:
       self.interrupt("clock", t)
+      if self.model is not None:
+        self.model.interrupt("clock")
       self.learner.rejected["clock"] += 1
       return None
     if not self.stamps:
       self.ready = t + .5
     self.stamps[name] = t
+    # V4 observes the measured angle, not controller commands. Do not apply V3's
+    # delay, maneuver, saturation or lateral-acceleration gates to this stream.
+    if self.model is not None:
+      self.model.feed(name, t, msg, valid, self)
     if not valid:
       self.blocked[name] = "invalid_" + name
     else:
@@ -200,7 +213,7 @@ class Stream:
     hand = "unknown" if touch is None else "slight" if touch else "clear"
     return f"roll/{region}/{'disturbed' if moving else 'quiet'}/{hand}"
 
-  def quality(self, msg, start, end, sigma, filtered_roll):
+  def project_motion(self, msg):
     def project(axis, measurement):
       return axis[0] * measurement.x + axis[1] * measurement.y + axis[2] * measurement.z
 
@@ -215,6 +228,10 @@ class Stream:
     rate = project(self.forward, msg.angularVelocityDevice)
     acc = msg.accelerationDevice
     vertical = project(self.axis, acc) if acc.valid else math.nan
+    return roll, rate, vertical
+
+  def quality(self, msg, start, end, sigma, filtered_roll):
+    roll, rate, vertical = self.project_motion(msg)
     std = None
     if math.isfinite(vertical) and abs(vertical) < 1000:
       self.vertical.append(vertical)
@@ -259,8 +276,11 @@ class Stream:
     return self.learner.observe(command, past, yaw, response.speed, quality, probe=self.probe)
 
   def snapshot(self):
-    return dict(self.learner.report(), delay_status=getattr(self, "delay_status", "missing"),
-                blocked=self.blocked.copy(), mode=self.mode)
+    report = dict(self.learner.report(), delay_status=getattr(self, "delay_status", "missing"),
+                  blocked=self.blocked.copy(), mode=self.mode)
+    if self.model is not None:
+      report["steering_model"] = self.model.report()
+    return report
 
 
 def main():
@@ -274,7 +294,7 @@ def main():
   key = cache_key(cp) + generation
   route = params.get("CurrentRoute")
   session = hashlib.sha256(str(route).encode()).hexdigest() if route else ""
-  stream = Stream(SteeringLearner.restore(key, params.get(CACHE), session))
+  stream = Stream(SteeringLearner.restore(key, params.get(CACHE), session), cp)
   stream.learner.frozen = params.get_bool(FREEZE)
   recorder = Recorder(params, key, generation, status_params() if params.get_bool(HUD) else None)
   sm = messaging.SubMaster(list(INPUTS), poll="carState")

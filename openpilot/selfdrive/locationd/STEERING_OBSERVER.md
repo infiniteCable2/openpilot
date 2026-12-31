@@ -2,6 +2,24 @@
 
 `steeringd` is an opt-in diagnostic process for the steering-learner branch. It estimates the **remaining tracking error with the existing controller running**. There is no estimate of the command required to cancel that error. The process has no publisher, actuator interface, CAN input, trained vehicle weights or dependency on vendor messages. The observer leaves curvatured, torqued, live parameters, control loops and safety checks unchanged. OpenDBC is pinned to the matching steering-learner branch commit.
 
+## V4: passive steering map
+
+V4 runs alongside V3 in the same process, without a new publisher, controller dependency, Params key or actuator path. The HUD, legacy report fields and CSV trace still describe V3. V4 results are under `steering_model` in the report JSON. The existing opt-in, freeze, vehicle key, reset and archival rules apply. The private cache contains an optional versioned map; a missing or damaged map does not discard V3. A frozen run scores without fitting. No map is installed into paramsd or controlsd.
+
+This is a different question from tracking error: does measured, offset-corrected steering explain simultaneous calibrated yaw better than the stock DBM? Pair car state and live parameters at or before the device pose timestamp. Do not shift by command delay. For each point, before updating, compare:
+
+* `dbm`: unchanged VehicleModel with live ratio, stiffness and bank.
+* `angle`: shared nonlinear steering curve, same DBM.
+* `angle_speed`: additional speed-specific deviations shrunk toward the shared curve.
+
+`mae_mps2` is the mean absolute value of (predicted curvature − measured yaw rate / speed) × speed², not a lane error or a simulated closed-loop improvement. Group rows overlap. The speed bins use the nearest anchor for reporting. `steady` scores the last observation of a settled window; `all` includes transients and hand contact. This is a steady-state steering proxy. It cannot identify mechanical progression independently of angle signal processing, tires, bank or error in the live model. It does not model actuator dynamics.
+
+The odd map interpolates effective steering degrees at 0.25–512° knots relative to the live scalar ratio. Zero is fixed. Divide the mapped degrees by that ratio for effective wheel degrees. The same strictly increasing curve supports the inverse lookup. `shared_deg` and `speed_deg` give mapped steering degrees, not ratios. `support` is effective weight per [shared, then speed row][angle knot][negative, positive], not independent trips. Until both directions have support the shared estimate stays linear; unsupported local cells use the shared estimate. Beyond the speed anchors local influence fades out. Learning remains adaptive at capped support.
+
+Only forward motion and valid sensor, calibration and live vehicle data are scored. A missing IC contact signal, steering intervention, excessive motion, uncertain tilt or unsettled samples prevent learning. One bounded update at most per disjoint half-second window. Above 2° roll, compare only. A 45° steering cutoff is not applied here: large angles are reported separately. Beyond paramsd's linear region some live parameters can be held, and the linear tire approximation becomes less reliable. Do not interpret these data as validated steering geometry. The synthetic large-angle test covers the data path only.
+
+For isolated segments use `--preload-car-params` to read fixed geometry from the first segment before replaying its measurements. This changes the available sample count, not the measurement timestamps. Leave it off for legacy comparisons. Train on one route and evaluate the same cache with `--frozen` on different routes. Compare both directions, near-center error and support before interpreting gains. Run the V4 tests with `python -m unittest openpilot.selfdrive.locationd.test.test_steering_model`.
+
 ## Using the observer
 
 When parked and offroad, open **Settings → ictoggles → Steering Observer** on the compact display or **Settings → infiniteCable → Steering Observer** on the large display. The menu closes on an onroad transition. All three switches are independent of CurvatureD. The observer never switches another controller off or on.
