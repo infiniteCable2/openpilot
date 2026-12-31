@@ -81,6 +81,10 @@ class SteeringObserverStatus(Widget):
 
 
 def comparison_row(report, phase, metric):
+  if metric == 3:
+    row = report["comparison"]["groups"].get(phase, {})
+    models = ("zero", "reference", "dynamic", "v3")
+    return [str(int(row.get("predictions", 0)))] + [f"{row[k]:.4f}" if k in row else "—" for k in (m + "_abs_error" for m in models)]
   group = "maneuvers" if metric == 2 else "from_center" if phase == "from_center" else "phases"
   count = "paired" if metric == 1 else "predictions"
   prefix = "paired_" if metric == 1 else ""
@@ -158,8 +162,9 @@ class SteeringObserverPage(Widget):
       self.confirm = True
     elif key == "trip":
       self.trip = (self.trip + 1) % len(self.reports)
+      self.metric = 0
     elif key == "metric":
-      self.metric = (self.metric + 1) % 3
+      self.metric = (self.metric + 1) % (4 if self.reports[self.trip].get("evaluation_version") == 3 else 3)
     elif key in self.flags:
       self.params.put_bool(key, not self.flags[key], block=True)
       self.refresh()
@@ -259,15 +264,18 @@ class SteeringObserverPage(Widget):
     return rl.Vector2(self.rect.x + x*self.sx, self.rect.y + y*self.sy)
 
   def dynamics(self, report):
-    metric = self.metric if report.get("evaluation_version") == 2 else 0
-    if report.get("evaluation_version") == 2:
-      name = (tr("All points"), tr("Paired"), tr("Maneuvers"))[metric]
+    version = report.get("evaluation_version")
+    metric = self.metric if version == 3 or (version == 2 and self.metric < 3) else 0
+    if version in (2, 3):
+      name = (tr("All points"), tr("Paired"), tr("Maneuvers"), "V2 / V3")[metric]
       self.button("metric", name + "  >", 8, 44, 136, 31)
     else:
       self.label(tr("Points"), 8, 44, 136, 31, color=DIM)
     labels = (("steady", tr("Steady")), ("building", tr("Building")), ("from_center", tr("From center")),
               ("returning", tr("Returning")), ("reversing", tr("Reversal")), ("center", tr("Center")), ("settling", tr("Settling")))
     columns = (("n", DIM), (tr("Zero"), DIM), (tr("Model"), BLUE), (tr("Static"), AMBER), (tr("Dynamic"), MINT))
+    if metric == 3:
+      columns = (("n", DIM), (tr("Zero"), DIM), (tr("Frozen"), BLUE), ("V2", AMBER), ("V3", MINT))
     table = (self.trip, metric)
     if table not in self.tables:
       self.tables[table] = [comparison_row(report, phase, metric) for phase, _ in labels]

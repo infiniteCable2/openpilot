@@ -7,9 +7,10 @@ from unittest.mock import Mock, patch
 import numpy as np
 from opendbc.car.structs import car
 
-from openpilot.cereal import log
+from openpilot.cereal import custom, log
 from openpilot.selfdrive.locationd.steering_learner import CENTERS, HISTORY, Sample, SteeringLearner, classify
 from openpilot.selfdrive.locationd.steering_observer_store import CACHE, FREEZE, GENERATION, HISTORY as ARCHIVE, REPORT, STATUS, Recorder, read_reports, reset
+from openpilot.selfdrive.locationd.steering_quality import Quality
 from openpilot.selfdrive.locationd.steeringd import Stream, cache_key, run, yaw_axis
 
 
@@ -412,3 +413,101 @@ class TestObserverEvaluation(unittest.TestCase):
     self.assertEqual(read_reports(params), [data])
     params[REPORT] = json.dumps(dict(data, maneuvers={"a": {"predictions": "x"}})).encode()
     self.assertEqual(read_reports(params), [data])
+
+
+class TestQuality(unittest.TestCase):
+  clean = Quality(False, 0., 0., .1, .001, 0.)
+
+  def legacy(self):
+    learner = SteeringLearner()
+    episode(learner, .00025, n=500)
+    state = json.loads(learner.dump("k"))
+    del state["comparison"]
+    return SteeringLearner.restore("k", json.dumps(state).encode())
+
+  def learn(self, learner, k, n=100, quality=None):
+    for i in range(n):
+      point = sample(10 + i * .05, k)
+      learner.observe(point, replace(point, t=point.t - .2), k * 15., 20., quality or self.clean)
+    learner.finish()
+
+  def test_reference_and_band_isolation(self):
+    learner = self.legacy()
+    initial = learner.beta.copy()
+    self.learn(learner, .00001)
+    near = learner.comparison.fits["near"].dump()
+    self.assertEqual(learner.report()["comparison"]["groups"]["center"]["predictions"], 23)
+    self.learn(learner, .001, 600)
+    self.assertEqual(near, learner.comparison.fits["near"].dump())
+    self.assertFalse(np.allclose(learner.beta, initial))
+    restored = SteeringLearner.restore("k", learner.dump("k"))
+    np.testing.assert_array_equal(restored.comparison.reference, initial)
+    self.assertEqual(restored.comparison.dump(), learner.comparison.dump())
+    restored.frozen = True
+    before = restored.dump("k")
+    self.learn(restored, .00001)
+    self.assertEqual(restored.dump("k"), before)
+    self.assertEqual(restored.report()["comparison"]["groups"]["all"]["predictions"], 100)
+
+  def test_matched_scores_no_lookahead(self):
+    learner = self.legacy()
+    self.learn(learner, .00025)
+    rows = []
+    for yaw, quality in ((0., self.clean), (.007, replace(self.clean, touch=True))):
+      m = SteeringLearner.restore("k", learner.dump("k"))
+      row = m.observe(sample(), sample(9.8), yaw, 20., quality)
+      rows.append(row)
+      stats = m.report()["comparison"]["groups"]["all"]
+      self.assertEqual(stats["predictions"], 1)
+      for key in ("dynamic", "reference", "v3"):
+        self.assertAlmostEqual(stats[key + "_abs_error"], abs(row["residual"] - row[key]))
+    self.assertEqual(rows[0]["v3"], rows[1]["v3"])
+    self.assertNotEqual(rows[0]["residual"], rows[1]["residual"])
+
+  def test_contaminated_points_only_score(self):
+    learner = self.legacy()
+    for field, value in (("touch", True), ("touch", None), ("rate", .1), ("roll", .02), ("yaw_std", .02),
+                         ("vertical_std", .7), ("vertical_std", None)):
+      self.learn(learner, .00001, 20, replace(self.clean, **{field: value}))
+    learner.observe(sample(k=.00001), sample(k=.001), 0., 20., self.clean)
+    learner.observe(replace(sample(k=.00001), model=.001), sample(k=.00001), 0., 20., self.clean)
+    report = learner.report()["comparison"]
+    self.assertEqual(report["updates"], {"near": 0, "outer": 0})
+    self.assertEqual(report["groups"]["all"]["baseline"], 142)
+    self.assertEqual(report["groups"]["disturbed"]["samples"], 80)
+    self.assertGreater(learner.count, learner.initial_count)
+
+  def test_cache_damage_is_local(self):
+    learner = self.legacy()
+    state = json.loads(learner.dump("k"))
+    state["comparison"]["fits"]["outer"]["gram"][0][0] = -1
+    restored = SteeringLearner.restore("k", json.dumps(state).encode())
+    self.assertEqual(restored.rejected["comparison_reset"], 1)
+    self.assertEqual(restored.count, learner.count)
+    self.assertEqual(restored.cells, learner.cells)
+    self.assertEqual(SteeringLearner.restore("wrong", learner.dump("k")).comparison.dump(), None)
+
+  def test_motion_and_optional_contact(self):
+    stream = Stream(self.legacy())
+    msgs = messages()
+    msgs["deviceMotion"].accelerationDevice.valid = True
+    msgs["deviceMotion"].orientationNED.x = .02
+    msgs["extrinsicsCalibration"].rpyCalib = [-.02, 0., 0.]
+    msgs["vehicleParameters"].angleOffsetAverageDeg = .3
+    msgs["vehicleParameters"].angleOffsetDeg = .4
+    drive(stream, msgs)
+    n = stream.learner.samples
+    self.assertEqual(stream.snapshot()["comparison"]["groups"]["unknown"]["samples"], n)
+    msgs["carStateIC"] = custom.CarStateIC.new_message()
+    drive(stream, msgs, 160, 360)
+    report = stream.snapshot()["comparison"]
+    self.assertAlmostEqual(report["motion"]["calibrated_roll"]["mean"], 0.)
+    self.assertAlmostEqual(report["motion"]["offset_short_deg"]["mean"], .1)
+    self.assertGreater(report["updates"]["outer"], 0)
+    self.assertFalse(stream.contact(13.3, 13.5))
+    stream.feed("carStateIC", 13.6, custom.CarStateIC.new_message(steeringSlightlyPressed=True))
+    stream.feed("carStateIC", 13.61, msgs["carStateIC"])
+    self.assertTrue(stream.contact(13.3, 13.61))
+    self.assertIsNone(stream.contact(13.3, 13.7))
+    stream.feed("carStateIC", 13.5, msgs["carStateIC"])
+    self.assertTrue(stream.history)

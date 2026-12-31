@@ -11,6 +11,8 @@ from statistics import median
 
 import numpy as np
 
+from openpilot.selfdrive.locationd.steering_quality import Comparison, Quality
+
 
 VERSION = 1
 SPEEDS = tuple(range(20, 141, 20))  # km/h
@@ -18,6 +20,7 @@ CENTERS = tuple(math.sqrt(2) * 2**i * 1e-6 for i in range(12))
 PHASES = ("center", "steady", "building", "returning", "reversing", "settling")
 HISTORY = 48  # completed maneuvers per signed cell
 FEATURES = 6
+UNKNOWN = Quality()
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +39,7 @@ class Sample:
   delay: float
   mode: str
   pid: tuple[float, ...] = ()
+  average: float | None = None
 
 
 def classify(now: Sample, past: Sample) -> str:
@@ -114,6 +118,7 @@ class SteeringLearner:
     self.rhs = np.zeros(FEATURES)
     self.count = 0
     self.beta = np.zeros(FEATURES)
+    self.comparison = Comparison()
     self.last = None
     self._curve = [None] * len(CENTERS)
     self._dirty = set(range(len(CENTERS)))
@@ -193,7 +198,7 @@ class SteeringLearner:
   def _solve(self):
     self.beta = np.linalg.solve(self.gram + 0.25 * np.eye(FEATURES), self.rhs)
 
-  def observe(self, now: Sample, past: Sample, yaw: float, measured_speed: float):
+  def observe(self, now: Sample, past: Sample, yaw: float, measured_speed: float, quality: Quality = UNKNOWN):
     """Score the old estimate first. Only the response label may depend on the future."""
     if self.end is not None and (now.t - self.end > 0.15 or now.t <= self.end):
       self.finish()
@@ -222,6 +227,8 @@ class SteeringLearner:
                   target - now.model * v2, (now.desired - past.desired) * v2, (now.model - past.model) * v2])
     prediction = float(self.beta @ x) if self.count >= 100 else None
     self.last = {"phase": phase, "target": target, "residual": residual, "static": static, "dynamic": prediction, "model_error": float(x[3])}
+    fixed, shadow = self.comparison.observe(now, past, phase, x, residual, prediction, quality, self.frozen)
+    self.last.update(reference=fixed, v3=shadow)
     phase_key = (now.mode, phase, side)
     stats = self.phases[phase_key]
     stats["samples"] += 1
@@ -262,6 +269,7 @@ class SteeringLearner:
       self.count += 1
       if self.count % 20 == 0:
         self._solve()
+        self.comparison.anchor(self.beta, self.count)
 
     # Avoid learning from sign changes, the unresolved center, or large transients.
     if phase == "steady" and abs(target) >= .02 and 20 <= now.speed * 3.6 <= 140 and 16e-6 <= abs(now.desired) <= .004096:
@@ -280,7 +288,8 @@ class SteeringLearner:
       return {f"{mode}/{phase}/{side}": means(stats) for (mode, phase, side), stats in groups.items()}
 
     return {
-      "version": VERSION, "evaluation_version": 2, "trip": self.trip, "accepted": self.samples, "rejected": dict(self.rejected),
+      "version": VERSION, "evaluation_version": 3, "trip": self.trip, "accepted": self.samples, "rejected": dict(self.rejected),
+      "comparison": self.comparison.report(),
       "phases": by_phase(self.phases), "from_center": by_phase(self.departures), "maneuvers": by_phase(self.maneuvers),
       "delay_ms": {str(ms): means(stats) for ms, stats in self.delay_bins.items()},
       "updates_this_trip": self.count - self.initial_count, "same_training_session": self.same_session,
@@ -294,6 +303,7 @@ class SteeringLearner:
       "version": VERSION, "key": key, "trip": self.trip, "count": self.count, "cells": cells, "session": self.session,
       "profile": self.previous_profile if self.frozen else self.profile or self.previous_profile,
       "gram": self.gram.tolist(), "rhs": self.rhs.tolist(),
+      "comparison": self.comparison.dump(),
     }
     return json.dumps(state, allow_nan=False, separators=(",", ":")).encode()
 
@@ -339,6 +349,12 @@ class SteeringLearner:
       if not np.allclose(result.gram, result.gram.T) or np.linalg.eigvalsh(result.gram).min() < -1e-6:
         raise ValueError
       result._solve()
+      try:
+        result.comparison.load(obj.get("comparison"), result.beta, count)
+      except (ValueError, KeyError, TypeError, RecursionError, OverflowError, np.linalg.LinAlgError):
+        result.comparison = Comparison()
+        result.comparison.anchor(result.beta, count)
+        result.rejected["comparison_reset"] += 1
       return result
     except (ValueError, KeyError, TypeError, RecursionError, OverflowError, np.linalg.LinAlgError):
       result = cls()

@@ -56,6 +56,13 @@ def valid_report(report):
     rows = report.get(key, {} if key != "phases" else None)
     if not isinstance(rows, dict) or not all(isinstance(p, dict) and all(map(number, p.values())) for p in rows.values()):
       return False
+  if report.get("evaluation_version") == 3:
+    comparison = report.get("comparison")
+    if not isinstance(comparison, dict) or not isinstance(comparison.get("groups"), dict):
+      return False
+    for row in comparison["groups"].values():
+      if not isinstance(row, dict) or not all(map(number, row.values())):
+        return False
   rejected = report.get("rejected")
   return isinstance(rejected, dict) and all(map(number, rejected.values()))
 

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from openpilot.cereal import log
 from openpilot.selfdrive.locationd.steering_learner import SteeringLearner
-from openpilot.selfdrive.locationd.steeringd import SERVICES, Stream, cache_key
+from openpilot.selfdrive.locationd.steeringd import INPUTS, Stream, cache_key
 
 
 def events(path):
@@ -14,7 +14,7 @@ def events(path):
 
   with path.open("rb") as source, zstandard.ZstdDecompressor().stream_reader(source) as reader:
     data = reader.read()
-  messages = [e for e in log.Event.read_multiple_bytes(data) if e.which() in (*SERVICES, "carParams")]
+  messages = [e for e in log.Event.read_multiple_bytes(data) if e.which() in (*INPUTS, "carParams")]
   yield from sorted(messages, key=lambda e: e.logMonoTime)
 
 
@@ -38,7 +38,8 @@ def replay(paths, trace=None, cache=None, frozen=False):
       elif stream is not None:
         row = stream.feed(name, event.logMonoTime * 1e-9, getattr(event, name), event.valid)
         if row and trace is not None:
-          trace.writerow([event.logMonoTime, row["phase"], row["target"], row["residual"], row["static"], row["dynamic"], row["model_error"]])
+          trace.writerow([event.logMonoTime, row["phase"], row["target"], row["residual"], row["static"], row["dynamic"], row["model_error"],
+                          row["reference"], row["v3"]])
   if stream is None:
     raise ValueError("Missing carParams")
   stream.learner.finish()
@@ -57,7 +58,7 @@ def main():
   args.out.mkdir(parents=True, exist_ok=False)
   with (args.out / "trace.csv").open("w", newline="") as f:
     writer = csv.writer(f)
-    writer.writerow(["logMonoTime", "phase", "target", "residual", "static", "dynamic", "model_error"])
+    writer.writerow(["logMonoTime", "phase", "target", "residual", "static", "dynamic", "model_error", "reference", "v3"])
     report, state = replay(args.segments, writer, args.cache.read_bytes() if args.cache else None, args.frozen)
   (args.out / "report.json").write_text(json.dumps(report, allow_nan=False, indent=2))
   if not args.frozen:

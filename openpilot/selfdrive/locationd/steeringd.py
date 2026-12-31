@@ -6,8 +6,10 @@ from collections import deque
 
 from openpilot.selfdrive.locationd.steering_learner import Sample, SteeringLearner
 from openpilot.selfdrive.locationd.steering_observer_store import CACHE, FREEZE, GENERATION, HUD, Recorder, status_params
+from openpilot.selfdrive.locationd.steering_quality import Quality
 
 SERVICES = ("carState", "carControl", "vehicleParameters", "lateralDelay", "extrinsicsCalibration", "controlsState", "deviceMotion")
+INPUTS = (*SERVICES, "carStateIC")
 
 
 def cache_key(cp):
@@ -16,11 +18,17 @@ def cache_key(cp):
                               cp.steerRatio, cp.steerActuatorDelay)).encode()).hexdigest()
 
 
-def yaw_axis(rpy):
-  # Third column of device_from_calib = Rz(yaw) Ry(pitch) Rx(roll).
+def axes(rpy):
+  # Columns of device_from_calib = Rz(yaw) Ry(pitch) Rx(roll).
   sr, sp, sy = map(math.sin, rpy)
   cr, cp, cy = map(math.cos, rpy)
-  return (cy * sp * cr + sy * sr, sy * sp * cr - cy * sr, cp * cr)
+  return ((cy * cp, sy * cp, -sp),
+          (cy * sp * sr - sy * cr, sy * sp * sr + cy * cr, cp * sr),
+          (cy * sp * cr + sy * sr, sy * sp * cr - cy * sr, cp * cr))
+
+
+def yaw_axis(rpy):
+  return axes(rpy)[2]
 
 
 class Stream:
@@ -31,6 +39,8 @@ class Stream:
     self.stamps = {}
     self.blocked = {}
     self.axis = None
+    self.contacts = deque(maxlen=160)
+    self.vertical = deque(maxlen=10)
     self.last_pose = -math.inf
     self.ready = -math.inf
     self.mode = None
@@ -39,12 +49,22 @@ class Stream:
     if self.history or self.learner.pending:
       self.learner.finish()
     self.history.clear()
+    self.vertical.clear()
     self.ready = max(self.ready, t + pause)
     self.reason = reason
 
   def feed(self, name, t, msg, valid=True):
     """Common entry point for SubMaster and chronological log replay."""
-    if name not in SERVICES or not math.isfinite(t) or t <= 0:
+    if not math.isfinite(t) or t <= 0:
+      return None
+    if name == "carStateIC":
+      # Optional evidence only. A missing or late IC stream must not interrupt V2.
+      if self.contacts and t <= self.contacts[-1][0]:
+        self.contacts.clear()
+        return None
+      self.contacts.append((t, msg.steeringSlightlyPressed if valid else None))
+      return None
+    if name not in SERVICES:
       return None
     previous = self.stamps.get(name)
     if previous is not None and t <= previous:
@@ -90,7 +110,7 @@ class Stream:
         if str(msg.calStatus) != "calibrated" or len(angles) != 3 or not all(map(math.isfinite, angles)):
           self.blocked[name] = "calibration"
         else:
-          self.axis = yaw_axis(angles)
+          self.forward, self.lateral, self.axis = axes(angles)
       elif name == "controlsState":
         mode = msg.lateralControlState.which()
         controller = getattr(msg.lateralControlState, mode)
@@ -111,7 +131,7 @@ class Stream:
             if not all(map(math.isfinite, (*values, *pid))) or max(abs(desired), abs(model)) * speed**2 > 3.:
               self.blocked[name] = "range"
             else:
-              self.history.append(Sample(t, *values, mode, pid))
+              self.history.append(Sample(t, *values, mode, pid, p.angleOffsetAverageDeg))
     if name in self.blocked:
       reason = self.blocked[name]
       self.interrupt(reason, t, 2. if reason in ("inactive", "override") else .25)
@@ -133,6 +153,43 @@ class Stream:
 
   def reject(self, reason):
     self.learner.rejected[reason] += 1
+
+  def contact(self, start, end):
+    last = end
+    for t, pressed in reversed(self.contacts):
+      if t > end:
+        continue
+      if last - t > .06 or pressed is None:
+        return None
+      if pressed or t <= start:
+        return pressed
+      last = t
+    return None
+
+  def quality(self, msg, start, end, sigma, filtered_roll):
+    def project(axis, measurement):
+      return axis[0] * measurement.x + axis[1] * measurement.y + axis[2] * measurement.z
+
+    r, p = msg.orientationNED.x, msg.orientationNED.y
+    roll = None
+    if math.isfinite(r) and math.isfinite(p):
+      # Last row of ned_from_device dotted with columns Y,Z of device_from_calib.
+      a, b, c = -math.sin(p), math.cos(p) * math.sin(r), math.cos(p) * math.cos(r)
+      x, y, z = self.lateral
+      i, j, k = self.axis
+      roll = math.atan2(a*x + b*y + c*z, a*i + b*j + c*k)
+    rate = project(self.forward, msg.angularVelocityDevice)
+    acc = msg.accelerationDevice
+    vertical = project(self.axis, acc) if acc.valid else math.nan
+    std = None
+    if math.isfinite(vertical) and abs(vertical) < 1000:
+      self.vertical.append(vertical)
+      if len(self.vertical) == self.vertical.maxlen:
+        mean = sum(self.vertical) / len(self.vertical)
+        std = math.sqrt(sum((v - mean)**2 for v in self.vertical) / len(self.vertical))
+    else:
+      self.vertical.clear()
+    return Quality(self.contact(start, end), roll, rate if math.isfinite(rate) else None, std, sigma, filtered_roll)
 
   def measure(self, t, msg):
     if self.blocked:
@@ -163,7 +220,7 @@ class Stream:
       return self.reject("history")
     if abs(command.delay - self.delay) > .03 or abs(command.desired) * command.speed**2 > 1.:
       return self.reject("envelope")
-    return self.learner.observe(command, past, yaw, response.speed)
+    return self.learner.observe(command, past, yaw, response.speed, self.quality(msg, command.t, stamp, sigma, response.roll))
 
   def snapshot(self):
     return dict(self.learner.report(), delay_status=getattr(self, "delay_status", "missing"),
@@ -184,7 +241,7 @@ def main():
   stream = Stream(SteeringLearner.restore(key, params.get(CACHE), session))
   stream.learner.frozen = params.get_bool(FREEZE)
   recorder = Recorder(params, key, generation, status_params() if params.get_bool(HUD) else None)
-  sm = messaging.SubMaster(list(SERVICES), poll="carState")
+  sm = messaging.SubMaster(list(INPUTS), poll="carState")
   run(sm, recorder, stream)
 
 
@@ -193,7 +250,7 @@ def run(sm, recorder, stream):
   try:
     while True:
       sm.update()
-      for name in sorted((s for s in SERVICES if sm.updated[s]), key=sm.logMonoTime.get):
+      for name in sorted((s for s in INPUTS if sm.updated.get(s)), key=sm.logMonoTime.get):
         t = sm.logMonoTime[name] * 1e-9
         stream.feed(name, t, sm[name], sm.valid[name] and sm.alive[name])
       now = time.monotonic()
