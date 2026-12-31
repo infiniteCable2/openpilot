@@ -466,7 +466,7 @@ class TestQuality(unittest.TestCase):
 
   def test_contaminated_points_only_score(self):
     learner = self.legacy()
-    for field, value in (("touch", True), ("touch", None), ("rate", .1), ("roll", .02), ("yaw_std", .02),
+    for field, value in (("touch", True), ("touch", None), ("rate", .1), ("roll", .02), ("yaw_std", None),
                          ("vertical_std", .7), ("vertical_std", None)):
       self.learn(learner, .00001, 20, replace(self.clean, **{field: value}))
     learner.observe(sample(k=.00001), sample(k=.001), 0., 20., self.clean)
@@ -474,8 +474,24 @@ class TestQuality(unittest.TestCase):
     report = learner.report()["comparison"]
     self.assertEqual(report["updates"], {"near": 0, "outer": 0})
     self.assertEqual(report["groups"]["all"]["baseline"], 142)
-    self.assertEqual(report["groups"]["disturbed"]["samples"], 80)
+    self.assertEqual(report["groups"]["disturbed"]["samples"], 60)
     self.assertGreater(learner.count, learner.initial_count)
+
+  def test_yaw_uncertainty_is_not_road_motion(self):
+    stream = Stream(self.legacy())
+    msgs = messages()
+    msgs["carStateIC"] = custom.CarStateIC.new_message()
+    msgs["deviceMotion"].accelerationDevice.valid = True
+    msgs["deviceMotion"].angularVelocityDevice.zStd = .0127
+    drive(stream, msgs, 0, 300)
+    report = stream.snapshot()["comparison"]
+    self.assertGreater(report["updates"]["outer"], 0)
+    self.assertIn("yaw_std_mrad_s/13", report["groups"])
+    n = stream.learner.samples
+    msgs["deviceMotion"].angularVelocityDevice.zStd = .11
+    drive(stream, msgs, 300, 400)
+    self.assertEqual(stream.learner.samples, n)
+    self.assertGreater(stream.learner.rejected["yaw"], 0)
 
   def test_cache_damage_is_local(self):
     learner = self.legacy()

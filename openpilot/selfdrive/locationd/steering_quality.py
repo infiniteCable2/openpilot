@@ -110,8 +110,9 @@ class Comparison:
         flags.append("rolling")
       if q.vertical_std > .5:
         flags.append("rough")
-      if q.yaw_std > .01:
-        flags.append("yaw_uncertain")
+      # Sensor uncertainty has a device-specific floor. Stratify within V2's
+      # validated envelope instead of treating a fixed floor as rough motion.
+      groups.append(f"yaw_std_mrad_s/{round(q.yaw_std * 1000)}")
       groups.extend(flags)
       motion = "disturbed" if flags else "quiet"
     groups.append(motion)
