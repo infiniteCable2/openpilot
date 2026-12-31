@@ -1451,3 +1451,39 @@ msgstr "Bericht"
 #: openpilot/selfdrive/ui/steering_observer.py
 msgid "OPEN"
 msgstr "ÖFFNEN"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "All points"
+msgstr "Alle Punkte"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Paired"
+msgstr "Gepaart"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Maneuvers"
+msgstr "Manöver"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "From center"
+msgstr "Aus Mitte"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Zero"
+msgstr "Null"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Static"
+msgstr "Statisch"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Roll"
+msgstr "Wankwinkel"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Steering ratio"
+msgstr "Lenkübersetzung"
+
+#: openpilot/selfdrive/ui/steering_observer.py
+msgid "Stiffness"
+msgstr "Reifensteifigkeit"

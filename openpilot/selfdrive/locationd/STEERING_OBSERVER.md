@@ -11,7 +11,21 @@ When parked and offroad, open **Settings → ictoggles → Steering Observer** o
 * **Live status** shows an optional, read-only OBS badge with the accepted sample count. Learning means new samples arrived in the last interval, Waiting means none arrived, and Frozen identifies evaluation mode. The indicator hides on alerts, narrow views or stale heartbeats. It uses shared memory, not a continuous stream of writes to persistent storage.
 * **Reset data** requires a second confirmation. It removes the observer cache, the reports and the frozen setting. It does not change the enable or HUD switches. A generation marker isolates deferred saves from a reset.
 
-Use the trip button to cycle through the last six reports, latest first. Dates are in UTC. The report label records the mode of that drive, while the switches apply to the next drive. Curves shows local residual medians and the pooled reference against absolute curvature on a log scale. Unobserved cells are blank. The static grid spans drive sessions. Dynamics shows prediction counts and mean absolute errors in m/s² per phase for the selected session. Quality shows coverage, cells with support on both sides over multiple sessions, and the most frequent exclusion reasons. Coverage is not a calibration percentage or a steering quality rating. A session can have no accepted samples.
+Use the trip button to cycle through the last six reports, latest first. Dates are in UTC. The report label records the mode of that drive, while the switches apply to the next drive. Curves shows local residual medians and the pooled reference against absolute curvature on a log scale. Unobserved cells are blank. The static grid spans drive sessions. Dynamics shows prediction counts and mean absolute errors in m/s² per phase for the selected session. Quality shows coverage, cells with support on both sides over multiple sessions, and the most frequent exclusion reasons. Coverage is not a calibration percentage or a steering quality rating. Sessions without accepted samples are skipped.
+
+## Comparing trips (evaluation version 2)
+
+Open Dynamics while parked. Tap the top-left table header to cycle between three views. Errors are mean absolute errors in m/s². A dash means no comparable estimate. Older reports retain the all-points view. Empty sessions no longer replace useful reports or consume history slots.
+
+* **All points** uses each point with a dynamic prediction. Zero predicts zero residual. Model uses the difference between desired and current model curvature times speed squared.
+* **Paired** compares zero, model, static and dynamic on exactly the points where both learned predictions existed. The count often drops, particularly at center. Compare within each row.
+* **Maneuvers** gives each completed maneuver one vote per non-center phase and commanded direction. The displayed count is the number of such votes. One turn can contribute to several rows. This prevents a long turn from dominating a phase. Ongoing maneuvers enter at the next boundary or final save.
+
+From center is a subset of Building with absolute desired curvature below 16 × 10⁻⁶/m at the earlier sample (about 200 ms before the command). It excludes sign reversals. Do not add its count to Building. The maneuver view applies the same subset rule.
+
+Cache format and report version stay at 1. New reports set evaluation_version to 2. Phase keys retain mode/phase/sign. Aggregate predictions with predictions as weights and paired_* fields with paired as weights. In maneuvers these counts refer to phase votes. from_center and delay_ms are additional point summaries, the latter grouped by selected delay rounded to 50 ms across phases. Delay groups are descriptive and cannot identify the physical actuator lag. No raw sample history is persisted. Rejections distinguish roll, ratio and stiffness after the existing model validity check.
+
+For a held-out check, enable Freeze learning while parked before a new trip. Verify frozen is true and updates_this_trip is zero. same_training_session is true for a known session match to the saved fit, false for a different known session and null when unavailable. A different session alone does not establish route independence. Turn freeze off to resume learning. Keep normal controller settings unchanged during a comparison.
 
 ## Entry points
 

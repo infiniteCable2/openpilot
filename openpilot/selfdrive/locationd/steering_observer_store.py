@@ -52,9 +52,10 @@ def valid_report(report):
         return False
       if any(cell.get(k) is not None and not number(cell[k]) for k in ("local", "pooled")):
         return False
-  phases = report.get("phases")
-  if not isinstance(phases, dict) or not all(isinstance(p, dict) and all(map(number, p.values())) for p in phases.values()):
-    return False
+  for key in ("phases", "from_center", "maneuvers", "delay_ms"):
+    rows = report.get(key, {} if key != "phases" else None)
+    if not isinstance(rows, dict) or not all(isinstance(p, dict) and all(map(number, p.values())) for p in rows.values()):
+      return False
   rejected = report.get("rejected")
   return isinstance(rejected, dict) and all(map(number, rejected.values()))
 
@@ -63,7 +64,7 @@ def read_reports(params):
   generation = params.get(GENERATION) or ""
   history = decode(params.get(HISTORY))
   candidates = [decode(params.get(REPORT)), *(history[:KEEP-1] if isinstance(history, list) else [])]
-  return [r for r in candidates if valid_report(r) and r.get("generation", "") == generation]
+  return [r for r in candidates if valid_report(r) and r["accepted"] > 0 and r.get("generation", "") == generation]
 
 
 def reset(params):
@@ -91,7 +92,7 @@ class Recorder:
       self.live.remove(STATUS)
     if (self.params.get(GENERATION) or "") != self.generation:
       return
-    if not final and not stream.learner.samples:
+    if not stream.learner.samples:
       return
     if not self.archived:
       reports = read_reports(self.params)
@@ -100,5 +101,5 @@ class Recorder:
     report = stream.snapshot()
     report.update(started=self.started, frozen=stream.learner.frozen, generation=self.generation, complete=final)
     self.params.put(REPORT, encode(report), block=final)
-    if stream.learner.samples and not stream.learner.frozen:
+    if not stream.learner.frozen:
       self.params.put(CACHE, stream.learner.dump(self.key), block=final)

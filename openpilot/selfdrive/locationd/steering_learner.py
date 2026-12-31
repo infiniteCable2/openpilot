@@ -20,7 +20,7 @@ HISTORY = 48  # completed maneuvers per signed cell
 FEATURES = 6
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Sample:
   t: float
   speed: float
@@ -62,6 +62,33 @@ def bracket(values, x):
   return [(len(values) - 1, 1.)]
 
 
+def score(stats, dynamic, model, zero, static):
+  stats["predictions"] += 1
+  stats["dynamic_abs_error"] += dynamic
+  stats["model_abs_error"] += model
+  stats["zero_abs_error"] += zero
+  if static is not None:
+    stats["paired"] += 1
+    stats["paired_dynamic_abs_error"] += dynamic
+    stats["paired_model_abs_error"] += model
+    stats["paired_zero_abs_error"] += zero
+    stats["paired_static_abs_error"] += static
+
+
+def means(stats):
+  result = {}
+  for key, value in stats.items():
+    if key in ("samples", "predictions", "paired"):
+      result[key] = value
+    elif key.startswith("paired_"):
+      result[key] = value / stats["paired"]
+    elif key in ("dynamic_abs_error", "model_abs_error", "zero_abs_error"):
+      result[key] = value / stats["predictions"]
+    else:
+      result[key] = value / stats["samples"]
+  return result
+
+
 class SteeringLearner:
   def __init__(self):
     self.cells = defaultdict(lambda: deque(maxlen=HISTORY))
@@ -74,6 +101,12 @@ class SteeringLearner:
     self.samples = 0
     self.rejected = Counter()
     self.phases = defaultdict(Counter)
+    self.departures = defaultdict(Counter)
+    self.delay_bins = defaultdict(Counter)
+    self.maneuvers = defaultdict(Counter)
+    self._maneuver = defaultdict(Counter)
+    self.initial_count = 0
+    self.same_session = None
     self.profile = {}
     self.previous_profile = {}
     self.session = ""
@@ -82,7 +115,8 @@ class SteeringLearner:
     self.count = 0
     self.beta = np.zeros(FEATURES)
     self.last = None
-    self._curve = None
+    self._curve = [None] * len(CENTERS)
+    self._dirty = set(range(len(CENTERS)))
 
   def finish(self):
     """One vote per visited cell per maneuver, irrespective of dwell time."""
@@ -93,17 +127,27 @@ class SteeringLearner:
         slope = float(x @ y) / float(x @ x)
         if abs(slope) <= 2.:
           self.cells[key].append((self.trip, slope))
-          self._curve = None
+          self._dirty.add(key[0])
         else:
           self.rejected["outlier_episode"] += 1
     self.pending.clear()
+    # Each maneuver contributes once to each non-centre phase it visited.
+    for phase_key, stats in self._maneuver.items():
+      vote = means(stats)
+      vote["predictions"] = 1
+      if "paired" in vote:
+        vote["paired"] = 1
+      self.maneuvers[phase_key].update(vote)
+    self._maneuver.clear()
     self.end = self.quiet_since = None
     self.direction = 0
 
   def _fit(self):
     """Partial pooling. Empty speed rows are explicitly marked as pooled."""
-    rows = []
-    for j in range(len(CENTERS)):
+    if not self._dirty:
+      return
+    rows = self._curve.copy()
+    for j in self._dirty:
       group = [list(self.cells.get((j, i, side), ())) for i in range(len(SPEEDS)) for side in (-1, 1)]
       all_values = [value for part in group for _, value in part]
       base = median(all_values) if all_values else None
@@ -126,17 +170,19 @@ class SteeringLearner:
           "positive_median": median(v for _, v in right) if right else None,
           "local": local, "mad": mad, "pooled": base, "confidence": weight, "relative_error": estimate,
         })
-      rows.append(row)
+      rows[j] = row
     self._curve = rows
+    self._dirty.clear()
 
   def relative_error(self, speed, curvature):
     if not CENTERS[0] <= abs(curvature) <= CENTERS[-1] or not SPEEDS[0] <= speed * 3.6 <= SPEEDS[-1]:
       return None
-    if self._curve is None:
+    if self._dirty:
       self._fit()
     result = 0.
+    speeds = bracket(SPEEDS, speed * 3.6)
     for j, a in bracket(CENTERS, abs(curvature)):
-      for i, b in bracket(SPEEDS, speed * 3.6):
+      for i, b in speeds:
         if a * b > 0:
           value = self._curve[j][i]["relative_error"]
           if value is None:
@@ -176,20 +222,32 @@ class SteeringLearner:
                   target - now.model * v2, (now.desired - past.desired) * v2, (now.model - past.model) * v2])
     prediction = float(self.beta @ x) if self.count >= 100 else None
     self.last = {"phase": phase, "target": target, "residual": residual, "static": static, "dynamic": prediction, "model_error": float(x[3])}
-    stats = self.phases[(now.mode, phase, side)]
-    stats.update(samples=1, abs_error=abs(residual), projected_error=side * residual,
-                 torque_abs=abs(now.torque), rate_abs=abs(now.rate), angle_abs=abs(now.angle), delay=now.delay)
+    phase_key = (now.mode, phase, side)
+    stats = self.phases[phase_key]
+    stats["samples"] += 1
+    stats["abs_error"] += abs(residual)
+    stats["projected_error"] += side * residual
+    stats["torque_abs"] += abs(now.torque)
+    stats["rate_abs"] += abs(now.rate)
+    stats["angle_abs"] += abs(now.angle)
+    stats["delay"] += now.delay
     for name, value in zip(("p", "i", "f"), now.pid, strict=False):
       stats[name + "_abs"] += abs(value)
     if prediction is not None:
-      stats["predictions"] += 1
-      stats["dynamic_abs_error"] += abs(prediction - residual)
-      stats["model_abs_error"] += abs(float(x[3]) - residual)
-      stats["zero_abs_error"] += abs(residual)
-      if static is not None:
-        stats["paired"] += 1
-        stats["paired_dynamic_abs_error"] += abs(prediction - residual)
-        stats["paired_static_abs_error"] += abs(static - residual)
+      dynamic_error = abs(prediction - residual)
+      model_error = abs(float(x[3]) - residual)
+      zero_error = abs(residual)
+      static_error = abs(static - residual) if static is not None else None
+      score(stats, dynamic_error, model_error, zero_error, static_error)
+      if phase != "center":
+        score(self._maneuver[phase_key], dynamic_error, model_error, zero_error, static_error)
+      if phase == "building" and abs(past.desired) < 16e-6:
+        key = (now.mode, "from_center", side)
+        score(self.departures[key], dynamic_error, model_error, zero_error, static_error)
+        score(self._maneuver[key], dynamic_error, model_error, zero_error, static_error)
+      # Nearest 50 ms of the selected delay, not an estimate of actual lag.
+      delay_ms = round(now.delay * 20) * 50
+      score(self.delay_bins[delay_ms], dynamic_error, model_error, zero_error, static_error)
     for key in ("ratio", "offset", "stiffness", "roll"):
       value = getattr(now, key)
       start, low, high, _ = self.profile.get(key, (value,) * 4)
@@ -215,18 +273,17 @@ class SteeringLearner:
     return self.last
 
   def report(self):
-    if self._curve is None:
+    if self._dirty:
       self._fit()
-    phases = {}
-    for (mode, phase, side), stats in self.phases.items():
-      counts = {"samples", "predictions", "paired"}
-      summary = {}
-      for k, v in stats.items():
-        divisor = "paired" if k.startswith("paired_") else "predictions" if k in ("dynamic_abs_error", "zero_abs_error", "model_abs_error") else "samples"
-        summary[k] = v if k in counts else v / stats[divisor]
-      phases[f"{mode}/{phase}/{side}"] = summary
+
+    def by_phase(groups):
+      return {f"{mode}/{phase}/{side}": means(stats) for (mode, phase, side), stats in groups.items()}
+
     return {
-      "version": VERSION, "trip": self.trip, "accepted": self.samples, "rejected": dict(self.rejected), "phases": phases,
+      "version": VERSION, "evaluation_version": 2, "trip": self.trip, "accepted": self.samples, "rejected": dict(self.rejected),
+      "phases": by_phase(self.phases), "from_center": by_phase(self.departures), "maneuvers": by_phase(self.maneuvers),
+      "delay_ms": {str(ms): means(stats) for ms, stats in self.delay_bins.items()},
+      "updates_this_trip": self.count - self.initial_count, "same_training_session": self.same_session,
       "profile": self.profile, "previous_profile": self.previous_profile, "speed_kph": SPEEDS, "curvature": CENTERS,
       "cells": self._curve, "updates": self.count, "last": self.last,
     }
@@ -256,7 +313,9 @@ class SteeringLearner:
       if type(trip) is not int or type(count) is not int or not (1 <= trip <= 1_000_000 and 0 <= count <= 10**12):
         raise ValueError
       result.trip = trip if session and session == obj["session"] else trip + 1
-      result.count = count
+      result.count = result.initial_count = count
+      if session and obj["session"]:
+        result.same_session = session == obj["session"]
       profile = obj["profile"]
       if not isinstance(profile, dict) or set(profile) - {"ratio", "offset", "stiffness", "roll"}:
         raise ValueError

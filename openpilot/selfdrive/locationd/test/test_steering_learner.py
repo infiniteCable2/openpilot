@@ -2,7 +2,7 @@ import json
 import math
 import unittest
 from dataclasses import replace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 from opendbc.car.structs import car
@@ -300,3 +300,115 @@ class TestObserverStore(unittest.TestCase):
     report = read_reports(params)[0]
     self.assertTrue(report["frozen"])
     self.assertIsNotNone(report["last"]["dynamic"])
+
+
+class TestObserverEvaluation(unittest.TestCase):
+  def test_all_baselines_share_points(self):
+    learner = SteeringLearner()
+    learner.count = 100
+    learner.frozen = True
+    with patch.object(learner, "relative_error", side_effect=[None, .1]):
+      for t, yaw in [(1., 0.), (1.05, .004)]:
+        learner.observe(sample(t), sample(t - .2), yaw, 20.)
+    report = learner.report()
+    row = report["phases"]["angleState/steady/1"]
+    self.assertEqual((row["predictions"], row["paired"]), (2, 1))
+    self.assertAlmostEqual(row["zero_abs_error"], .06)
+    for name in ("model", "zero", "dynamic"):
+      self.assertAlmostEqual(row[f"paired_{name}_abs_error"], .02)
+    self.assertAlmostEqual(row["paired_static_abs_error"], .01)
+    self.assertEqual(report["delay_ms"]["300"]["predictions"], 2)
+
+  def test_from_center_is_a_subset_of_building(self):
+    learner = SteeringLearner()
+    learner.count = 100
+    learner.frozen = True
+    for side in (-1, 1):
+      for t, prev in enumerate((0., side * .0001, -side * .00001)):
+        learner.observe(sample(3 + side + t * .05, side * .00025), sample(k=prev), .004, 20.)
+    learner.finish()
+    report = learner.report()
+    self.assertEqual(sum(row["samples"] for row in report["phases"].values()), 6)
+    for sign in (-1, 1):
+      for group in ("from_center", "maneuvers"):
+        self.assertEqual(report[group][f"angleState/from_center/{sign}"]["predictions"], 1)
+      self.assertEqual(report["phases"][f"angleState/building/{sign}"]["predictions"], 2)
+      self.assertEqual(report["phases"][f"angleState/reversing/{sign}"]["predictions"], 1)
+
+  def test_maneuver_weight_and_live_snapshot(self):
+    learner = SteeringLearner()
+    learner.count = 100
+    learner.frozen = True
+    with patch.object(learner, "relative_error", return_value=.2):
+      for t in (1., 1.05, 1.1):
+        learner.observe(sample(t), sample(t - .2), 0., 20.)
+      self.assertFalse(learner.report()["maneuvers"])
+      learner.observe(sample(2.), sample(1.8), .005, 20.)
+      learner.finish()
+      learner.finish()
+    report = learner.report()
+    key = "angleState/steady/1"
+    self.assertAlmostEqual(report["phases"][key]["zero_abs_error"], .075)
+    row = report["maneuvers"][key]
+    self.assertEqual((row["predictions"], row["paired"]), (2, 2))
+    self.assertAlmostEqual(row["zero_abs_error"], .05)
+    self.assertAlmostEqual(row["paired_static_abs_error"], .05)
+    self.assertFalse(learner._maneuver)
+
+  def test_legacy_cache_and_frozen_trip(self):
+    learner = SteeringLearner()
+    learner.session = "first"
+    episode(learner, .0002, n=500)
+    cache = learner.dump("k")
+    for session, same in [("first", True), ("second", False), ("", None)]:
+      frozen = SteeringLearner.restore("k", cache, session)
+      frozen.frozen = True
+      before = frozen.dump("k")
+      episode(frozen, .0002)
+      report = frozen.report()
+      self.assertIs(report["same_training_session"], same)
+      self.assertEqual(report["updates_this_trip"], 0)
+      self.assertEqual(before, frozen.dump("k"))
+
+  def test_dirty_row_keeps_previous_report(self):
+    learner = SteeringLearner()
+    first = learner.report()["cells"]
+    episode(learner, .0002)
+    second = learner.report()["cells"]
+    self.assertIs(first[6], second[6])
+    self.assertIsNot(first[7], second[7])
+    self.assertEqual(first[7][3]["episodes"], 0)
+    self.assertEqual(second[7][3]["episodes"], 1)
+    self.assertAlmostEqual(second[7][1]["pooled"], .2)
+
+  def test_geometry_rejections(self):
+    for param, value, reason in (("roll", .1, "roll"), ("steerRatio", 0., "ratio"), ("stiffnessFactor", 0., "stiffness")):
+      with self.subTest(param=param):
+        stream = Stream(SteeringLearner())
+        events = messages()
+        setattr(events["vehicleParameters"], param, value)
+        drive(stream, events)
+        self.assertEqual(stream.learner.samples, 0)
+        self.assertGreater(stream.learner.rejected[reason], 0)
+
+  def test_empty_session_does_not_evict_or_reset(self):
+    params, live = Store(), Store()
+    stream = Stream(SteeringLearner())
+    drive(stream, messages())
+    Recorder(params, "k", "", None).save(stream, final=True)
+    before = params.copy()
+    empty = Stream(SteeringLearner())
+    recorder = Recorder(params, "k", "", live)
+    recorder.heartbeat(empty.learner)
+    recorder.save(empty)
+    recorder.save(empty, final=True)
+    self.assertNotIn(STATUS, live)
+    self.assertEqual(before, params)
+    data = json.loads(params[REPORT])
+    for key in ("maneuvers", "from_center", "delay_ms", "evaluation_version"):
+      data.pop(key)
+    params[ARCHIVE] = json.dumps([data]).encode()
+    params[REPORT] = json.dumps(dict(data, accepted=0)).encode()
+    self.assertEqual(read_reports(params), [data])
+    params[REPORT] = json.dumps(dict(data, maneuvers={"a": {"predictions": "x"}})).encode()
+    self.assertEqual(read_reports(params), [data])

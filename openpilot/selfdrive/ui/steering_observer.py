@@ -80,11 +80,28 @@ class SteeringObserverStatus(Widget):
     text(f"OBS  {label}  {count}", box, 13 * scale, BLUE if frozen else MINT if changed else DIM)
 
 
+def comparison_row(report, phase, metric):
+  group = "maneuvers" if metric == 2 else "from_center" if phase == "from_center" else "phases"
+  count = "paired" if metric == 1 else "predictions"
+  prefix = "paired_" if metric == 1 else ""
+  rows = [p for k, p in report.get(group, {}).items() if p.get(count, 0) > 0 and
+          (group == "from_center" or f"/{phase}/" in k)]
+  n = sum(p[count] for p in rows)
+  result = [str(int(n))]
+  for model in ("zero", "model", "static", "dynamic"):
+    key = f"{prefix}{model}_abs_error"
+    if n and all(key in p for p in rows):
+      result.append(f"{sum(p[key] * p[count] for p in rows) / n:.4f}")
+    else:
+      result.append("—")
+  return result
+
+
 class SteeringObserverPage(Widget):
   """A 536 by 240 logical canvas scaled to the current screen."""
   def __init__(self):
     super().__init__()
-    self.page = self.trip = 0
+    self.page = self.trip = self.metric = 0
     self.speed = 2
     self.confirm = False
     self.params = ui_state.params
@@ -99,6 +116,7 @@ class SteeringObserverPage(Widget):
   def refresh(self):
     self.flags = {key: self.params.get_bool(key) for key in (ENABLE, FREEZE, HUD)}
     self.reports = read_reports(self.params)
+    self.tables = {}
     self.params_with_cache = bool(self.params.get(CACHE))
     self.trip = min(self.trip, max(0, len(self.reports) - 1))
 
@@ -140,6 +158,8 @@ class SteeringObserverPage(Widget):
       self.confirm = True
     elif key == "trip":
       self.trip = (self.trip + 1) % len(self.reports)
+    elif key == "metric":
+      self.metric = (self.metric + 1) % 3
     elif key in self.flags:
       self.params.put_bool(key, not self.flags[key], block=True)
       self.refresh()
@@ -165,7 +185,8 @@ class SteeringObserverPage(Widget):
       self.button("erase", tr("Delete observer data"), 274, 160, 250, 58, True, AMBER)
       return
     self.button("back", tr("Back"), 8, 5, 76, 36)
-    self.label("Steering Observer", 94, 4, 259, 38, 21, rl.WHITE, True, "left")
+    title = "Steering Observer · MAE (m/s²)" if self.page == 2 and self.reports else "Steering Observer"
+    self.label(title, 94, 4, 268, 38, 21, rl.WHITE, True, "left")
     report = self.reports[self.trip] if self.reports else None
     if report:
       self.button("trip", tr("Trip") + f"  {self.trip+1}/{len(self.reports)}  >", 373, 5, 155, 36)
@@ -238,20 +259,25 @@ class SteeringObserverPage(Widget):
     return rl.Vector2(self.rect.x + x*self.sx, self.rect.y + y*self.sy)
 
   def dynamics(self, report):
-    self.label(tr("Forecast MAE (m/s²)"), 8, 46, 190, 21, color=DIM, align="left")
-    for x, name in ((196, tr("Points")), (306, tr("Model")), (416, tr("Dynamic"))):
-      self.label(name, x, 46, 110, 21, color=DIM)
-    phases = (("steady", tr("Steady")), ("building", tr("Building")), ("returning", tr("Returning")),
-              ("reversing", tr("Reversal")), ("center", tr("Center")), ("settling", tr("Settling")))
-    for idx, (phase, name) in enumerate(phases):
-      rows = [p for k, p in report["phases"].items() if f"/{phase}/" in k and "model_abs_error" in p and "dynamic_abs_error" in p]
-      n = sum(p.get("predictions", 0) for p in rows)
-      y = 68 + 20*idx
-      self.label(name, 10, y, 182, 20, 14, align="left")
-      self.label(str(int(n)), 196, y, 110, 20, 14, DIM)
-      for x, key, color in ((306, "model_abs_error", BLUE), (416, "dynamic_abs_error", MINT)):
-        val = sum(p[key]*p.get("predictions", 0) for p in rows)/n if n else None
-        self.label(f"{val:.4f}" if val is not None else "—", x, y, 110, 20, 14, color)
+    metric = self.metric if report.get("evaluation_version") == 2 else 0
+    if report.get("evaluation_version") == 2:
+      name = (tr("All points"), tr("Paired"), tr("Maneuvers"))[metric]
+      self.button("metric", name + "  >", 8, 44, 136, 31)
+    else:
+      self.label(tr("Points"), 8, 44, 136, 31, color=DIM)
+    labels = (("steady", tr("Steady")), ("building", tr("Building")), ("from_center", tr("From center")),
+              ("returning", tr("Returning")), ("reversing", tr("Reversal")), ("center", tr("Center")), ("settling", tr("Settling")))
+    columns = (("n", DIM), (tr("Zero"), DIM), (tr("Model"), BLUE), (tr("Static"), AMBER), (tr("Dynamic"), MINT))
+    table = (self.trip, metric)
+    if table not in self.tables:
+      self.tables[table] = [comparison_row(report, phase, metric) for phase, _ in labels]
+    for i, (name, color) in enumerate(columns):
+      self.label(name, 146 + i*76, 44, 76, 30, 14, color)
+    for idx, ((_, name), row) in enumerate(zip(labels, self.tables[table], strict=True)):
+      y = 76 + 16*idx
+      self.label(name, 10, y, 132, 16, 13, align="left")
+      for i, value in enumerate(row):
+        self.label(value, 146 + i*76, y, 76, 16, 13, columns[i][1])
 
   def quality(self, report):
     cells = [c for row in report["cells"] for c in row]
@@ -267,7 +293,8 @@ class SteeringObserverPage(Widget):
     rejected = {key: n for key, n in report["rejected"].items() if key not in ("cache_reset", "outlier_episode", "clock")}
     self.label(tr("Accepted") + f"  {int(report['accepted'])}", 8, 111, 240, 25, 16, MINT)
     self.label(tr("Excluded") + f"  {int(sum(rejected.values()))}", 271, 111, 250, 25, 16, AMBER)
-    causes = {"geometry": tr("Roll or geometry"), "speed": tr("Speed range"), "override": tr("Steering input"),
+    causes = {"roll": tr("Roll"), "ratio": tr("Steering ratio"), "stiffness": tr("Stiffness"),
+              "geometry": tr("Roll or geometry"), "speed": tr("Speed range"), "override": tr("Steering input"),
               "indicator": tr("Turn signal"), "inactive": tr("Inactive"), "inactive_or_saturated": tr("Inactive or limited"),
               "envelope": tr("Outside range"), "history": tr("Missing history"), "stale": tr("Stale data")}
     for i, (key, count) in enumerate(sorted(rejected.items(), key=lambda item: -item[1])[:4]):

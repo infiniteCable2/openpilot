@@ -74,8 +74,12 @@ class Stream:
         self.vp = msg
         if not (msg.valid and msg.sensorValid and msg.steerRatioValid and msg.stiffnessFactorValid and msg.angleOffsetValid):
           self.blocked[name] = "model"
-        elif not abs(msg.roll) <= math.radians(2.) or msg.steerRatio <= 0 or msg.stiffnessFactor <= 0:
-          self.blocked[name] = "geometry"
+        elif not abs(msg.roll) <= math.radians(2.):
+          self.blocked[name] = "roll"
+        elif not 0 < msg.steerRatio < math.inf:
+          self.blocked[name] = "ratio"
+        elif not 0 < msg.stiffnessFactor < math.inf:
+          self.blocked[name] = "stiffness"
       elif name == "lateralDelay":
         self.delay = msg.lateralDelay
         self.delay_status = str(msg.status)
@@ -101,9 +105,10 @@ class Stream:
           if not self.blocked and self.fresh(t):
             c, p = self.car, self.vp
             pid = () if mode == "angleState" else (controller.p, controller.i, controller.f)
-            values = (c.vEgo, msg.desiredCurvature, msg.curvature, c.steeringTorque, c.steeringAngleDeg,
+            speed, desired, model = c.vEgo, msg.desiredCurvature, msg.curvature
+            values = (speed, desired, model, c.steeringTorque, c.steeringAngleDeg,
                       c.steeringRateDeg, p.steerRatio, p.stiffnessFactor, p.angleOffsetDeg, p.roll, self.delay)
-            if not all(map(math.isfinite, (*values, *pid))) or max(abs(msg.desiredCurvature), abs(msg.curvature)) * c.vEgo**2 > 3.:
+            if not all(map(math.isfinite, (*values, *pid))) or max(abs(desired), abs(model)) * speed**2 > 3.:
               self.blocked[name] = "range"
             else:
               self.history.append(Sample(t, *values, mode, pid))
