@@ -11,7 +11,7 @@ from statistics import median
 
 import numpy as np
 
-from openpilot.selfdrive.locationd.steering_model import SteeringCurve
+from openpilot.selfdrive.locationd.steering_model import VARIANTS, SteeringCurve
 from openpilot.selfdrive.locationd.steering_quality import Comparison, Quality
 
 
@@ -122,6 +122,7 @@ class SteeringLearner:
     self.beta = np.zeros(FEATURES)
     self.comparison = Comparison()
     self.steering_curve = SteeringCurve()
+    self.steering_variants = {name: SteeringCurve() for name in VARIANTS}
     self.last = None
     self._curve = [None] * len(CENTERS)
     self._dirty = set(range(len(CENTERS)))
@@ -314,8 +315,9 @@ class SteeringLearner:
       "gram": self.gram.tolist(), "rhs": self.rhs.tolist(),
       "comparison": self.comparison.dump(),
     }
-    if self.steering_curve.updates:
+    if self.steering_curve.updates or any(curve.updates for curve in self.steering_variants.values()):
       state["steering_model"] = self.steering_curve.dump()
+      state["steering_model"]["variants"] = {name: curve.dump() for name, curve in self.steering_variants.items() if curve.updates}
     return json.dumps(state, allow_nan=False, separators=(",", ":")).encode()
 
   @classmethod
@@ -370,6 +372,13 @@ class SteeringLearner:
         result.steering_curve = SteeringCurve.restore(obj.get("steering_model"))
       except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
         result.rejected["steering_model_reset"] += 1
+      model = obj.get("steering_model")
+      if type(model) is dict:
+        for name in VARIANTS:
+          try:
+            result.steering_variants[name] = SteeringCurve.restore(model.get("variants", {}).get(name))
+          except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
+            result.rejected[f"steering_{name}_reset"] += 1
       return result
     except (ValueError, KeyError, TypeError, RecursionError, OverflowError, np.linalg.LinAlgError):
       result = cls()

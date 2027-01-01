@@ -14,6 +14,7 @@ ANGLES = np.exp2(np.arange(-2, 10, dtype=float))
 SPEEDS = (10., 20., 40., 60., 80., 100., 120., 140.)  # km/h
 SHAPE = (1 + len(SPEEDS), len(ANGLES), 2)  # shared row + local rows, signed support
 WINDOW = .5
+VARIANTS = ("light", "independent")
 
 
 class SteeringCurve:
@@ -109,23 +110,67 @@ class SteeringCurve:
     return curve
 
 
-class SteeringModelObserver:
-  """Compare measured steering to simultaneous yaw, not a delayed controller command."""
-  def __init__(self, cp, curve):
+class MapTrial:
+  """One curve and its own disjoint windows; no shared training state."""
+  def __init__(self, curve):
     self.curve = curve
     self.initial_updates = curve.updates
+    self.window = deque(maxlen=32)
+    self.rejected = Counter()
+    self.learned = Counter()
+
+  def reject(self, reason):
+    self.rejected[reason] += 1
+    self.window.clear()
+
+  def observe(self, point, frozen, reference):
+    self.window.append(point)
+    stamp, angle = point[:2]
+    if stamp - self.window[0][0] < WINDOW:
+      return None
+    window = np.asarray(self.window)
+    self.window.clear()
+    if (np.ptp(window[:, 1]) > max(.25, .02 * abs(angle)) or np.ptp(window[:, 2]) > .75 or
+        np.ptp(window[:, 4]) > ROLL_GAP or np.std(window[:, 5]) > ROUGH):
+      self.reject("unsteady")
+      return None
+    banked = np.max(abs(window[:, [4, 6]])) > TRAIN_ROLL
+    if not frozen and not (reference and banked):
+      _, a, v, eq, *_ = np.median(window, axis=0)
+      if self.curve.learn(float(a), float(v), float(eq)):
+        self.learned["negative" if a < 0 else "positive"] += 1
+        self.learned["near" if abs(a) < 2 else "mid" if abs(a) < 45 else "over_45"] += 1
+        if banked:
+          self.learned["banked"] += 1
+      else:
+        self.rejected["unresolved"] += 1
+    return bool(banked)
+
+  def report(self):
+    return {"updates": self.curve.updates, "updates_this_trip": self.curve.updates - self.initial_updates,
+            "learned": dict(self.learned), "rejected": dict(self.rejected), "support": self.curve.support.tolist(),
+            "shared_deg": self.curve.knots(0.).tolist(), "speed_deg": [self.curve.knots(v / 3.6).tolist() for v in SPEEDS]}
+
+
+class SteeringModelObserver:
+  """Compare measured steering to simultaneous yaw, not a delayed controller command."""
+  def __init__(self, cp, curve, variants):
+    self.curve = curve
+    self.variants = {name: MapTrial(variants[name]) for name in VARIANTS}
+    self.trials = {"reference": MapTrial(curve), **self.variants}
     self.vm = VehicleModel(cp)
+    self.dynamics = None  # optional offline replay only
     self.cars = deque(maxlen=32)
     self.params = deque(maxlen=12)
-    self.window = deque(maxlen=32)
     self.last_hand = self.last_pose = -math.inf
     self.groups = defaultdict(Counter)
-    self.rejected = Counter()
     self.samples = 0
 
   def interrupt(self, reason):
-    self.rejected[reason] += 1
-    self.window.clear()
+    if self.dynamics is not None:
+      self.dynamics.reset()
+    for trial in self.trials.values():
+      trial.reject(reason)
 
   def feed(self, name, t, msg, valid, stream):
     if name == "carState":
@@ -152,7 +197,8 @@ class SteeringModelObserver:
               and self.last_pose < stamp and 0 <= t - stamp <= .12):
         return self.interrupt("pose")
       if stamp - self.last_pose > .1:
-        self.window.clear()
+        for trial in self.trials.values():
+          trial.window.clear()
       self.last_pose = stamp
       car = next((p for p in reversed(self.cars) if p[0] <= stamp), None)
       params = next((p for p in reversed(self.params) if p[0] <= stamp), None)
@@ -164,10 +210,11 @@ class SteeringModelObserver:
       if not (abs(yaw) < 1 and sigma < .1):
         return self.interrupt("yaw")
       angle, rate, vertical = stream.project_motion(msg)
-      hand = self.last_hand >= stamp - WINDOW or stream.contact(stamp - WINDOW, stamp) is not False
-      self.measure(stamp, car, params, yaw, msg.orientationNED.xStd, angle, rate, vertical, hand, stream.learner.frozen)
+      slight = stream.contact(stamp - WINDOW, stamp)
+      pressed = self.last_hand >= stamp - WINDOW
+      self.measure(stamp, car, params, yaw, msg.orientationNED.xStd, angle, rate, vertical, pressed, slight, stream.learner.frozen)
 
-  def measure(self, stamp, car, params, yaw, roll_std, roll, rate, vertical, hand, frozen):
+  def measure(self, stamp, car, params, yaw, roll_std, roll, rate, vertical, pressed, slight, frozen):
     _, speed, steering, steering_rate = car
     _, ratio, stiffness, offset, bank = params
     angle = steering - offset
@@ -187,49 +234,55 @@ class SteeringModelObserver:
     shared = roll_term - factor * math.radians(self.curve.wheel_angle(angle, speed, ratio, local=False))
     local = roll_term - factor * math.radians(self.curve.wheel_angle(angle, speed, ratio))
     measured = yaw / speed
-    errors = tuple((k - measured) * speed**2 for k in (base, shared, local))
+    # Score the same sample with all maps before any of them learns from it.
+    contact = "unknown" if slight is None else "pressed" if pressed else "slight" if slight else "clear"
+    alternatives = tuple(roll_term - factor * math.radians(trial.curve.wheel_angle(angle, speed, ratio))
+                         for trial in self.variants.values())
+    errors = tuple((k - measured) * speed**2 for k in (base, shared, local, *alternatives))
+    if self.dynamics is not None:
+      self.dynamics.observe(vm, stamp, speed, angle, bank, yaw, errors[0], abs(steering) >= 45, abs(steering_rate) > 5.)
     self.samples += 1
     self.score("all", errors)
     self.score("over_45" if abs(steering) >= 45 else "under_45", errors)
     self.score("positive" if angle >= 0 else "negative", errors)
-    self.score("near" if abs(angle) < 2 else "outer", errors)
+    band = "near" if abs(angle) < 2 else "outer"
+    self.score(band, errors)
     self.score(f"speed_{min(SPEEDS, key=lambda anchor: abs(anchor - speed * 3.6)):g}", errors)
-    if hand:
+    self.score(f"contact/{contact}", errors)
+    self.score(f"contact/{contact}/{band}", errors)
+    if contact != "clear":
       self.score("contact_or_unknown", errors)
-      return self.interrupt("contact_or_unknown")
-    if roll is None or not (0 <= roll_std < PROBE_STD and abs(roll - bank) <= ROLL_GAP and abs(rate) <= ROLL_RATE
-                            and abs(vertical) < 1000 and abs(steering_rate) <= 5.):
-      return self.interrupt("motion")
-    # One vote per non-overlapping interval. Adjacent windows can still correlate.
+    motion_ok = (roll is not None and 0 <= roll_std < PROBE_STD and abs(roll - bank) <= ROLL_GAP and abs(rate) <= ROLL_RATE
+                 and abs(vertical) < 1000 and abs(steering_rate) <= 5.)
+    # paramsd stops updating outside its linear region. Never expand the
+    # roll envelope to compensate for a held estimate at large angles.
+    roll_ok = roll is not None and abs(roll) < PROBE_ROLL
     equivalent = math.degrees((roll_term - measured) * ratio / factor)
-    self.window.append((stamp, angle, speed, equivalent, roll, vertical, bank))
-    if stamp - self.window[0][0] < WINDOW:
-      return
-    window = np.asarray(self.window)
-    self.window.clear()
-    if (np.ptp(window[:, 1]) > max(.25, .02 * abs(angle)) or np.ptp(window[:, 2]) > .75 or
-        np.ptp(window[:, 4]) > ROLL_GAP or np.std(window[:, 5]) > ROUGH):
-      return self.interrupt("unsteady")
-    self.score("steady", errors)
-    if np.max(abs(window[:, [4, 6]])) > TRAIN_ROLL:
-      self.score("banked", errors)
-      return
-    if frozen:
-      return
-    _, a, v, eq, *_ = np.median(window, axis=0)
-    if not self.curve.learn(float(a), float(v), float(eq)):
-      self.rejected["unresolved"] += 1
+    point = (stamp, angle, speed, equivalent, roll, vertical, bank)
+    for name, trial in self.trials.items():
+      reference = name == "reference"
+      if reference and contact != "clear":
+        trial.reject("contact_or_unknown")
+      elif contact == "unknown" or (name == "light" and pressed):
+        trial.reject(contact)
+      elif not motion_ok or (not reference and not roll_ok):
+        trial.reject("motion")
+      else:
+        banked = trial.observe(point, frozen, reference)
+        if banked is not None:
+          self.score("steady" if reference else f"steady/{name}", errors)
+          if reference and banked:
+            self.score("banked", errors)
 
   def score(self, group, errors):
     row = self.groups[group]
     row["samples"] += 1
-    for name, error in zip(("dbm", "angle", "angle_speed"), errors, strict=True):
+    for name, error in zip(("dbm", "angle", "angle_speed", *VARIANTS), errors, strict=True):
       row[name] += abs(error)
 
   def report(self):
-    return {"version": 4, "samples": self.samples, "updates": self.curve.updates, "updates_this_trip": self.curve.updates - self.initial_updates,
-            "rejected": dict(self.rejected), "angle_deg": ANGLES.tolist(), "speed_kph": SPEEDS,
-            "shared_deg": self.curve.knots(0.).tolist(), "speed_deg": [self.curve.knots(v / 3.6).tolist() for v in SPEEDS],
-            "support": self.curve.support.tolist(),
+    return {"version": 4, "samples": self.samples, **self.trials["reference"].report(),
+            "angle_deg": ANGLES.tolist(), "speed_kph": SPEEDS,
+            "variants": {name: trial.report() for name, trial in self.variants.items()},
             "mae_mps2": {group: {k: v if k == "samples" else v / row["samples"] for k, v in row.items()}
                          for group, row in self.groups.items()}}

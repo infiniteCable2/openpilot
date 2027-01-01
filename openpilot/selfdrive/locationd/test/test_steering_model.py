@@ -11,7 +11,7 @@ from opendbc.car.structs import car
 from openpilot.cereal import custom, log
 from openpilot.selfdrive.locationd.steering_learner import SteeringLearner
 from openpilot.selfdrive.locationd.steering_model import ANGLES, SteeringCurve
-from openpilot.selfdrive.locationd.steering_replay import events, replay
+from openpilot.selfdrive.locationd.steering_replay import DynamicReplay, events, replay
 from openpilot.selfdrive.locationd.steering_observer_store import CACHE, Recorder, read_reports
 from openpilot.selfdrive.locationd.steeringd import Stream
 from openpilot.selfdrive.locationd.test.test_steering_learner import Store, drive, episode, messages
@@ -133,6 +133,117 @@ class TestSteeringModel(unittest.TestCase):
     self.assertGreater(second.model.samples, 0)
     self.assertEqual(second.snapshot()["steering_model"]["updates_this_trip"], 0)
 
+  def test_dynamic_replay_steady_steering_and_roll(self):
+    stream, msgs = self.setup_stream()
+    vm = stream.model.vm
+    dyn = DynamicReplay()
+    stream.model.dynamics = dyn
+    for angle, roll in ((3., 1.), (-3., -1.), (0., 2.)):
+      dyn.reset()
+      bank = math.radians(roll)
+      msgs["carState"].steeringAngleDeg = angle
+      msgs["vehicleParameters"].roll = bank
+      msgs["deviceMotion"].orientationNED.x = bank
+      msgs["deviceMotion"].angularVelocityDevice.z = -vm.calc_curvature(math.radians(angle), 18., bank) * 18.
+      stream = Stream(SteeringLearner(), vehicle())
+      stream.model.dynamics = dyn
+      drive(stream, msgs, 0, 250)
+    row = dyn.report()["all"]
+    self.assertGreater(row["samples"], 60)
+    self.assertLess(row["dynamic"], 1e-5)
+    self.assertLess(row["dbm_50ms"], 1e-5)
+    self.assertLess(row["dbm"], 1e-5)
+
+  def test_dynamic_replay_step_no_yaw_feedback_or_gap_bridging(self):
+    vm = Stream(SteeringLearner(), vehicle()).model.vm
+    dyn = DynamicReplay()
+    other = DynamicReplay()
+    for i in range(31):
+      angle = 0. if i < 30 else 3.
+      for model, yaw in ((dyn, 0.), (other, .1)):
+        model.observe(vm, i * .05, 18., angle, 0., yaw, .1, False, i == 30)
+    np.testing.assert_array_equal(dyn.state, other.state)
+    self.assertGreater(dyn.state[1], 0.)
+    self.assertLess(dyn.state[1], vm.calc_curvature(math.radians(3.), 18., 0.) * 18.)
+    before = dyn.report()
+    self.assertEqual(before["moving"]["samples"], 1)
+    self.assertAlmostEqual(before["moving"]["dbm_50ms"], 0.)
+    dyn.observe(vm, 2., 18., 3., 0., 0., .1, False, False)
+    self.assertEqual(dyn.report(), before)
+    self.assertAlmostEqual(dyn.state[1], vm.calc_curvature(math.radians(3.), 18., 0.) * 18.)
+
+  def test_separate_contact_policies(self):
+    for touched, pressed, allowed in ((False, False, {"reference", "light", "independent"}),
+                                      (True, False, {"light", "independent"}), (True, True, {"independent"})):
+      with self.subTest(touched=touched, pressed=pressed):
+        stream, msgs = self.setup_stream()
+        msgs["carStateIC"].steeringSlightlyPressed = touched
+        msgs["carState"].steeringPressed = pressed
+        drive(stream, msgs, 0, 300)
+        model = stream.snapshot()["steering_model"]
+        trials = {"reference": model, **model["variants"]}
+        self.assertEqual({name for name, result in trials.items() if result["updates"]}, allowed)
+        rows = model["mae_mps2"]
+        self.assertEqual(sum(rows.get(f"contact/{k}", {}).get("samples", 0) for k in ("unknown", "clear", "slight", "pressed")),
+                         model["samples"])
+        self.assertEqual(rows["all"]["light"], rows["all"]["independent"])
+
+  def test_stable_bank_and_invalid_motion(self):
+    for bank, observed, std, rate, accept in ((4., 4., .1, 0., True), (-9.8, -9.8, .2, 0., True), (9.9, 10.1, .2, 0., False),
+                                              (10.1, 10.1, .1, 0., False), (3., 4., .2, 0., False), (4., 4., 1.6, 0., False),
+                                              (4., 4., .1, 4., False)):
+      with self.subTest(bank=bank, observed=observed, std=std, rate=rate):
+        stream, msgs = self.setup_stream()
+        motion = msgs["deviceMotion"]
+        msgs["vehicleParameters"].roll = math.radians(bank)
+        motion.orientationNED.x = math.radians(observed)
+        motion.orientationNED.xStd = math.radians(std)
+        motion.angularVelocityDevice.x = math.radians(rate)
+        motion.angularVelocityDevice.z = -stream.model.vm.calc_curvature(math.radians(3.), 18., math.radians(bank)) * 18.
+        drive(stream, msgs, 0, 250)
+        model = stream.snapshot()["steering_model"]
+        self.assertEqual(model["updates"], 0)
+        for variant in model["variants"].values():
+          self.assertEqual(variant["updates"] > 0, accept)
+          self.assertEqual(variant["learned"].get("banked", 0), variant["updates"])
+
+  def test_only_independent_learns_then_freeze(self):
+    stream, msgs = self.setup_stream(90., 5.)
+    msgs["carControl"].latActive = False
+    msgs["carState"].steeringPressed = True
+    drive(stream, msgs, 0, 300)
+    self.assertEqual(stream.learner.samples, 0)
+    params = Store()
+    Recorder(params, "car", "", None).save(stream, final=True)
+    state = params[CACHE]
+    restored = SteeringLearner.restore("car", state)
+    self.assertEqual(restored.steering_curve.updates, 0)
+    self.assertEqual(restored.steering_variants["light"].updates, 0)
+    self.assertGreater(restored.steering_variants["independent"].updates, 0)
+    restored.frozen = True
+    frozen = Stream(restored, vehicle())
+    drive(frozen, msgs, 0, 300)
+    Recorder(params, "car", "", None).save(frozen, final=True)
+    self.assertEqual(params[CACHE], state)
+    report = read_reports(params)[0]["steering_model"]
+    self.assertGreater(report["mae_mps2"]["steady/independent"]["samples"], 0)
+    self.assertEqual(report["variants"]["independent"]["updates_this_trip"], 0)
+
+  def test_isolated_variant_cache_and_old_v4(self):
+    stream, msgs = self.setup_stream()
+    drive(stream, msgs, 0, 300)
+    state = json.loads(stream.learner.dump("k"))
+    variants = state["steering_model"].pop("variants")
+    old = SteeringLearner.restore("k", json.dumps(state).encode())
+    self.assertEqual(old.steering_curve.dump(), stream.learner.steering_curve.dump())
+    self.assertTrue(all(not v.updates for v in old.steering_variants.values()))
+    state["steering_model"]["variants"] = variants
+    variants["light"]["support"] = []
+    restored = SteeringLearner.restore("k", json.dumps(state).encode())
+    self.assertEqual(restored.steering_curve.dump(), old.steering_curve.dump())
+    self.assertEqual(restored.steering_variants["light"].updates, 0)
+    self.assertEqual(restored.steering_variants["independent"].dump(), variants["independent"])
+
   def test_quality_gates(self):
     for fault in ("reverse", "car", "pose", "ratio", "hand", "missing", "rough", "bank", "fast", "gap"):
       with self.subTest(fault=fault):
@@ -160,6 +271,8 @@ class TestSteeringModel(unittest.TestCase):
           motion.orientationNED.x = .02
         drive(stream, msgs, 0, 250)
         self.assertEqual(stream.learner.steering_curve.updates, 0)
+        if fault not in ("hand", "bank"):
+          self.assertTrue(all(not v.updates for v in stream.learner.steering_variants.values()))
         if fault in ("reverse", "car", "pose", "ratio"):
           self.assertEqual(stream.model.samples, 0)
         if fault == "bank":

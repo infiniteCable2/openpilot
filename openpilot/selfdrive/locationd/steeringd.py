@@ -40,7 +40,7 @@ class Stream:
     # Skip only V4 if the geometry is missing or clearly in the wrong units.
     if cp is not None and (1 < cp.wheelbase < 10 and 0 < cp.centerToFront < cp.wheelbase
                            and 0 < cp.tireStiffnessFrontPerMass < 1000 and 0 < cp.tireStiffnessRearPerMass < 1000):
-      self.model = SteeringModelObserver(cp, learner.steering_curve)
+      self.model = SteeringModelObserver(cp, learner.steering_curve, learner.steering_variants)
     self.history = deque(maxlen=400)
     self.reason = "startup"
     self.stamps = {}

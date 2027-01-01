@@ -16,9 +16,24 @@ This is a different question from tracking error: does measured, offset-correcte
 
 The odd map interpolates effective steering degrees at 0.25–512° knots relative to the live scalar ratio. Zero is fixed. Divide the mapped degrees by that ratio for effective wheel degrees. The same strictly increasing curve supports the inverse lookup. `shared_deg` and `speed_deg` give mapped steering degrees, not ratios. `support` is effective weight per [shared, then speed row][angle knot][negative, positive], not independent trips. Until both directions have support the shared estimate stays linear; unsupported local cells use the shared estimate. Beyond the speed anchors local influence fades out. Learning remains adaptive at capped support.
 
-Only forward motion and valid sensor, calibration and live vehicle data are scored. A missing IC contact signal, steering intervention, excessive motion, uncertain tilt or unsettled samples prevent learning. One bounded update at most per disjoint half-second window. Above 2° roll, compare only. A 45° steering cutoff is not applied here: large angles are reported separately. Beyond paramsd's linear region some live parameters can be held, and the linear tire approximation becomes less reliable. Do not interpret these data as validated steering geometry. The synthetic large-angle test covers the data path only.
+Only forward motion and valid sensor, calibration and live vehicle data are scored. For the V4 reference a missing IC contact signal, steering intervention, excessive motion, uncertain tilt or unsettled samples prevent learning. One bounded update at most per disjoint half-second window. Above 2° roll the reference scores only. A 45° steering cutoff is not applied here: large angles are reported separately. Beyond paramsd's linear region some live parameters can be held, and the linear tire approximation becomes less reliable. Do not interpret these data as validated steering geometry. The synthetic large-angle test covers the data path only.
+
+### V4.1: passive trials
+
+The original V4 map stays in place. Two independent maps in `steering_model.variants` start empty, even when resuming an existing V4 cache. Each uses its own non-overlapping windows and has its own update, rejection and directional support counts:
+
+* `light` allows slight torque but not steeringPressed or steeringDisengage in the preceding half-second.
+* `independent` does not use torque magnitude or contact level for training. Both trials require known contact telemetry so that the comparison remains attributable. Unknown is never counted as clear.
+
+Both require valid live parameters and sensors, measured and estimated roll strictly inside ±10°, roll uncertainty below 1.5°, agreement within 0.5°, and the existing motion and stability checks. Neither assumes every roll inside the paramsd envelope is reliable. The 2° boundary only labels banked updates in these trials.
+
+Compare `dbm`, `angle_speed` (reference), `light`, and `independent` in the same `mae_mps2` row. All predictions precede updates. Check `contact/{clear,slight,pressed,unknown}` and their near/outer subsets. The steady rows select different windows; do not compare across rows. The learned angle counts use the median offset-corrected angle, while the over_45 score group uses raw steering. A frozen replay on another route avoids fitting the evaluation samples.
+
+Optional replay flag `--dynamics`: `dynamic_mae_mps2` compares the stock steady DBM with OpenDBC's two-state bicycle dynamics using the same scalar ratio, stiffness, measured steering and estimated roll. The dynamic baseline has no learned map and no yaw feedback. It starts at equilibrium, excludes the first second after each restart, and reports paired samples only. Moving means absolute steering rate above 5°/s. This comparison runs offline only.
 
 For isolated segments use `--preload-car-params` to read fixed geometry from the first segment before replaying its measurements. This changes the available sample count, not the measurement timestamps. Leave it off for legacy comparisons. Train on one route and evaluate the same cache with `--frozen` on different routes. Compare both directions, near-center error and support before interpreting gains. Run the V4 tests with `python -m unittest openpilot.selfdrive.locationd.test.test_steering_model`.
+
+The offline `dbm_50ms` control compares measured yaw with the stock model's predicted yaw interpolated at t − 50 ms. This exploratory offset was selected on one Born route. It is not a measured actuator delay or a change to control timing.
 
 ## Using the observer
 
