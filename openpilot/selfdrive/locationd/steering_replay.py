@@ -147,6 +147,8 @@ def main():
     print(f"V4: {model['samples']} comparisons, {model['updates_this_trip']} updates.")
     for name, variant in model["variants"].items():
       print(f"V4.1 {name}: {variant['updates_this_trip']} updates, {variant['updates']} total.")
+    shadow = model["v5"]
+    print(f"V5: {shadow['updates_this_trip']} updates, {shadow['updates']} total. Matched MAE (m/s²): {shadow['mae_mps2'].get('all', {})}")
 
 
 if __name__ == "__main__":

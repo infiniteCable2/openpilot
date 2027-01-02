@@ -160,6 +160,7 @@ class SteeringModelObserver:
     self.trials = {"reference": MapTrial(curve), **self.variants}
     self.vm = VehicleModel(cp)
     self.dynamics = None  # optional offline replay only
+    self.shadow = None
     self.cars = deque(maxlen=32)
     self.params = deque(maxlen=12)
     self.last_hand = self.last_pose = -math.inf
@@ -167,6 +168,8 @@ class SteeringModelObserver:
     self.samples = 0
 
   def interrupt(self, reason):
+    if self.shadow is not None:
+      self.shadow.reset()
     if self.dynamics is not None:
       self.dynamics.reset()
     for trial in self.trials.values():
@@ -257,6 +260,9 @@ class SteeringModelObserver:
     # paramsd stops updating outside its linear region. Never expand the
     # roll envelope to compensate for a held estimate at large angles.
     roll_ok = roll is not None and abs(roll) < PROBE_ROLL
+    if self.shadow is not None:
+      self.shadow.observe(stamp, speed, angle, ratio, factor, roll_term, bank, yaw, roll, vertical, contact,
+                          abs(steering_rate) > 5., motion_ok, frozen)
     equivalent = math.degrees((roll_term - measured) * ratio / factor)
     point = (stamp, angle, speed, equivalent, roll, vertical, bank)
     for name, trial in self.trials.items():

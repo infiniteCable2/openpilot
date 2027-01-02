@@ -8,9 +8,10 @@ from openpilot.selfdrive.locationd.steering_learner import Sample, SteeringLearn
 from openpilot.selfdrive.locationd.steering_model import SteeringModelObserver
 from openpilot.selfdrive.locationd.steering_observer_store import CACHE, FREEZE, GENERATION, HUD, Recorder, status_params
 from openpilot.selfdrive.locationd.steering_quality import PROBE_ROLL, PROBE_STD, ROLL_GAP, ROLL_RATE, ROUGH, TRAIN_ROLL, Quality
+from openpilot.selfdrive.locationd.steering_shadow import OPTIONAL, SteeringShadow
 
 SERVICES = ("carState", "carControl", "vehicleParameters", "lateralDelay", "extrinsicsCalibration", "controlsState", "deviceMotion")
-INPUTS = (*SERVICES, "carStateIC")
+INPUTS = (*SERVICES, "carStateIC", *OPTIONAL)
 
 
 def cache_key(cp):
@@ -41,6 +42,7 @@ class Stream:
     if cp is not None and (1 < cp.wheelbase < 10 and 0 < cp.centerToFront < cp.wheelbase
                            and 0 < cp.tireStiffnessFrontPerMass < 1000 and 0 < cp.tireStiffnessRearPerMass < 1000):
       self.model = SteeringModelObserver(cp, learner.steering_curve, learner.steering_variants)
+      self.model.shadow = SteeringShadow(learner.shadow_curve, learner.steering_variants["independent"], cp)
     self.history = deque(maxlen=400)
     self.reason = "startup"
     self.stamps = {}
@@ -67,6 +69,8 @@ class Stream:
     """Common entry point for SubMaster and chronological log replay."""
     if not math.isfinite(t) or t <= 0:
       return None
+    if self.model is not None:
+      self.model.shadow.feed(name, t, msg, valid)
     if name == "carStateIC":
       # Optional evidence only. A missing or late IC stream must not interrupt V2.
       if self.contacts and t <= self.contacts[-1][0]:
@@ -280,6 +284,7 @@ class Stream:
                   blocked=self.blocked.copy(), mode=self.mode)
     if self.model is not None:
       report["steering_model"] = self.model.report()
+      report["steering_model"]["v5"] = self.model.shadow.report()
     return report
 
 

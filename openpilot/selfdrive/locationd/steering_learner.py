@@ -122,6 +122,7 @@ class SteeringLearner:
     self.beta = np.zeros(FEATURES)
     self.comparison = Comparison()
     self.steering_curve = SteeringCurve()
+    self.shadow_curve = SteeringCurve()
     self.steering_variants = {name: SteeringCurve() for name in VARIANTS}
     self.last = None
     self._curve = [None] * len(CENTERS)
@@ -315,8 +316,10 @@ class SteeringLearner:
       "gram": self.gram.tolist(), "rhs": self.rhs.tolist(),
       "comparison": self.comparison.dump(),
     }
-    if self.steering_curve.updates or any(curve.updates for curve in self.steering_variants.values()):
+    if self.shadow_curve.updates or self.steering_curve.updates or any(curve.updates for curve in self.steering_variants.values()):
       state["steering_model"] = self.steering_curve.dump()
+      if self.shadow_curve.updates:
+        state["steering_model"]["v5"] = self.shadow_curve.dump()
       state["steering_model"]["variants"] = {name: curve.dump() for name, curve in self.steering_variants.items() if curve.updates}
     return json.dumps(state, allow_nan=False, separators=(",", ":")).encode()
 
@@ -374,6 +377,10 @@ class SteeringLearner:
         result.rejected["steering_model_reset"] += 1
       model = obj.get("steering_model")
       if type(model) is dict:
+        try:
+          result.shadow_curve = SteeringCurve.restore(model.get("v5"))
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
+          result.rejected["steering_v5_reset"] += 1
         for name in VARIANTS:
           try:
             result.steering_variants[name] = SteeringCurve.restore(model.get("variants", {}).get(name))

@@ -116,6 +116,7 @@ class Recorder:
     report.update(started=self.started, frozen=stream.learner.frozen, generation=self.generation, complete=final)
     self.params.put(REPORT, encode(report), block=final)
     model = report.get("steering_model", {})
-    learned = model.get("updates_this_trip") or any(v["updates_this_trip"] for v in model.get("variants", {}).values())
+    learned = (model.get("updates_this_trip") or model.get("v5", {}).get("updates_this_trip") or
+               any(v["updates_this_trip"] for v in model.get("variants", {}).values()))
     if not stream.learner.frozen and (stream.learner.samples or learned):
       self.params.put(CACHE, stream.learner.dump(self.key), block=final)
